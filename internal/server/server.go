@@ -46,6 +46,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.mux.HandleFunc("GET "+PathHealthz, s.handleHealthz)
 	s.mux.HandleFunc("GET "+PathWS, s.handleWS)
+	s.registerAdminRoutes()
 	return s, nil
 }
 
@@ -93,6 +94,18 @@ func (s *Server) ServerPub() ed25519.PublicKey {
 
 func (s *Server) SweepOnce(ctx context.Context) (int64, int64, error) {
 	return s.sweeper.SweepOnce(ctx)
+}
+
+func (s *Server) RevokeRoot(ctx context.Context, rootPub []byte) error {
+	if err := s.cfg.Store.RevokeRoot(ctx, rootPub); err != nil {
+		return err
+	}
+	s.hub.DisconnectRoot(rootPub)
+	return nil
+}
+
+func (s *Server) RevokeInvite(ctx context.Context, inviteID [16]byte) error {
+	return s.cfg.Store.RevokeInvite(ctx, inviteID)
 }
 
 func (s *Server) UpdatePolicy(ctx context.Context, pol protocol.ServerPolicyPayload) error {

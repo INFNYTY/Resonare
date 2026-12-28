@@ -1355,4 +1355,168 @@ func (a *Adapter) DeleteExpiredDeltas(ctx context.Context, nowMs int64) (int64, 
 	return res.RowsAffected()
 }
 
+func (a *Adapter) ListInvites(ctx context.Context) ([]store.InviteRecord, error) {
+	rows, err := a.db.QueryContext(
+		ctx,
+		`SELECT invite_id, token_hash, max_uses, used_count, expires_at_ms, revoked, created_at_ms
+		 FROM invites ORDER BY created_at_ms DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.InviteRecord
+	for rows.Next() {
+		var rec store.InviteRecord
+		var idRaw, hashRaw []byte
+		var rev int64
+		if err := rows.Scan(&idRaw, &hashRaw, &rec.MaxUses, &rec.UsedCount, &rec.ExpiresAtMs, &rev, &rec.CreatedAtMs); err != nil {
+			return nil, err
+		}
+		rec.InviteID = toID(idRaw)
+		rec.TokenHash = toHash(hashRaw)
+		rec.Revoked = intToBool(rev)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) ListRoots(ctx context.Context) ([]store.RootRecord, error) {
+	rows, err := a.db.QueryContext(
+		ctx,
+		`SELECT root_pub, status, bot_declared, created_at_ms
+		 FROM root_identities ORDER BY created_at_ms DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.RootRecord
+	for rows.Next() {
+		var rec store.RootRecord
+		var botInt int64
+		if err := rows.Scan(&rec.RootPub, &rec.Status, &botInt, &rec.CreatedAtMs); err != nil {
+			return nil, err
+		}
+		rec.BotDeclared = intToBool(botInt)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) ListAllLeaves(ctx context.Context) ([]store.LeafRecord, error) {
+	rows, err := a.db.QueryContext(
+		ctx,
+		`SELECT leaf_pub, root_pub, agreement_pub, status, cosigned_bytes, created_at_ms
+		 FROM leaf_identities ORDER BY created_at_ms DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.LeafRecord
+	for rows.Next() {
+		var rec store.LeafRecord
+		if err := rows.Scan(&rec.LeafPub, &rec.RootPub, &rec.AgreementPub, &rec.Status, &rec.CosignedBytes, &rec.CreatedAtMs); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) ListChannels(ctx context.Context) ([]store.ChannelRecord, error) {
+	rows, err := a.db.QueryContext(
+		ctx,
+		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms
+		 FROM channels ORDER BY created_at_ms DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.ChannelRecord
+	for rows.Next() {
+		rec, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) AppendAuditLog(ctx context.Context, rec store.AuditLogRecord) error {
+	query := fmt.Sprintf(
+		`INSERT INTO audit_logs (audit_id, action, actor, target, detail_json, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+	)
+	_, err := a.db.ExecContext(ctx, query, rec.AuditID[:], rec.Action, rec.Actor, rec.Target, rec.DetailJSON, rec.CreatedAtMs)
+	return err
+}
+
+func (a *Adapter) ListAuditLogs(ctx context.Context, limit int) ([]store.AuditLogRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	query := fmt.Sprintf(
+		`SELECT audit_id, action, actor, target, detail_json, created_at_ms
+		 FROM audit_logs ORDER BY created_at_ms DESC LIMIT %s`,
+		a.p(1),
+	)
+	rows, err := a.db.QueryContext(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.AuditLogRecord
+	for rows.Next() {
+		var rec store.AuditLogRecord
+		var idRaw []byte
+		if err := rows.Scan(&idRaw, &rec.Action, &rec.Actor, &rec.Target, &rec.DetailJSON, &rec.CreatedAtMs); err != nil {
+			return nil, err
+		}
+		rec.AuditID = toID(idRaw)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) GetAdminStats(ctx context.Context, nowMs int64) (store.AdminStats, error) {
+	var st store.AdminStats
+	queries := []struct {
+		sql  string
+		args []any
+		dest *int64
+	}{
+		{fmt.Sprintf(`SELECT COUNT(*) FROM root_identities WHERE status = %s`, a.p(1)), []any{store.StatusActive}, &st.ActiveRoots},
+		{fmt.Sprintf(`SELECT COUNT(*) FROM root_identities WHERE status = %s`, a.p(1)), []any{store.StatusRevoked}, &st.RevokedRoots},
+		{fmt.Sprintf(`SELECT COUNT(*) FROM leaf_identities WHERE status = %s`, a.p(1)), []any{store.StatusActive}, &st.ActiveLeaves},
+		{`SELECT COUNT(*) FROM channels`, nil, &st.Channels},
+		{`SELECT COUNT(*) FROM buffered_deltas`, nil, &st.BufferedDeltas},
+		{`SELECT COUNT(*) FROM media_objects`, nil, &st.MediaObjects},
+		{`SELECT COALESCE(SUM(size_bytes), 0) FROM media_objects`, nil, &st.MediaBytes},
+		{
+			fmt.Sprintf(
+				`SELECT COUNT(*) FROM invites WHERE revoked = 0 AND (expires_at_ms <= 0 OR expires_at_ms > %s) AND (max_uses <= 0 OR used_count < max_uses)`,
+				a.p(1),
+			),
+			[]any{nowMs},
+			&st.ActiveInvites,
+		},
+	}
+	for _, q := range queries {
+		if err := a.db.QueryRowContext(ctx, q.sql, q.args...).Scan(q.dest); err != nil {
+			return st, err
+		}
+	}
+	return st, nil
+}
+
 var _ store.Store = (*Adapter)(nil)

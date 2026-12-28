@@ -6,6 +6,8 @@ bin/
 .mygo/
 apps/mygo-app/webdist/*
 !apps/mygo-app/webdist/.gitkeep
+cmd/resonare-server/admindist/*
+!cmd/resonare-server/admindist/.gitkeep
 
 # Local databases & runtime files
 *.db

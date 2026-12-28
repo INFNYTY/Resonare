@@ -327,4 +327,64 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 			t.Fatalf("expected 1 expired media deleted, got %+v (%v)", delMedia, err)
 		}
 	})
+
+	t.Run("AdminListingAuditAndStats", func(t *testing.T) {
+		s := open(t)
+		defer func() { _ = s.Close() }()
+
+		rootA, _, _ := crypto.GenerateSigningKeypair()
+		leafA, _, _ := crypto.GenerateSigningKeypair()
+		tokHash := crypto.HashToken([]byte("adm-tok"))
+		if err := s.CreateInvite(ctx, store.InviteRecord{InviteID: [16]byte{71}, TokenHash: tokHash, MaxUses: 3, ExpiresAtMs: 99999, CreatedAtMs: 10}); err != nil {
+			t.Fatalf("create invite: %v", err)
+		}
+		if err := s.RedeemInviteAndBindRoot(ctx, tokHash, rootA, true, 11); err != nil {
+			t.Fatalf("bind rootA: %v", err)
+		}
+		if err := s.RegisterLeaf(ctx, store.LeafRecord{LeafPub: leafA, RootPub: rootA, AgreementPub: leafA, CosignedBytes: []byte("cos"), CreatedAtMs: 12}); err != nil {
+			t.Fatalf("register leafA: %v", err)
+		}
+		chID := [16]byte{72}
+		if err := s.CreateChannel(ctx, store.ChannelRecord{ChannelID: chID, HostServer: "h", Slug: "adm-ch", Kind: protocol.ChannelKindPublic, Title: "Adm", CreatedAtMs: 13},
+			store.MemberRecord{ChannelID: chID, LeafPub: leafA, RootPub: rootA, Role: protocol.MemberRoleOwner}); err != nil {
+			t.Fatalf("create channel: %v", err)
+		}
+		if err := s.PutMediaObject(ctx, store.MediaObjectRecord{ObjectID: [16]byte{73}, ChannelID: chID, StorageKey: "m73", ContentType: "image/png", SizeBytes: 256, ExpiresAtMs: 99999, CreatedAtMs: 14}); err != nil {
+			t.Fatalf("put media: %v", err)
+		}
+		if err := s.AppendAuditLog(ctx, store.AuditLogRecord{AuditID: [16]byte{74}, Action: "invite.create", Actor: "admin", Target: "inv", DetailJSON: `{"maxUses":3}`, CreatedAtMs: 15}); err != nil {
+			t.Fatalf("append audit: %v", err)
+		}
+		if err := s.AppendAuditLog(ctx, store.AuditLogRecord{AuditID: [16]byte{75}, Action: "policy.update", Actor: "admin", Target: "policy", DetailJSON: `{"v":2}`, CreatedAtMs: 16}); err != nil {
+			t.Fatalf("append audit 2: %v", err)
+		}
+
+		invites, err := s.ListInvites(ctx)
+		if err != nil || len(invites) != 1 || invites[0].UsedCount != 1 {
+			t.Fatalf("unexpected invites: %+v (%v)", invites, err)
+		}
+		roots, err := s.ListRoots(ctx)
+		if err != nil || len(roots) != 1 || !roots[0].BotDeclared {
+			t.Fatalf("unexpected roots: %+v (%v)", roots, err)
+		}
+		leaves, err := s.ListAllLeaves(ctx)
+		if err != nil || len(leaves) != 1 {
+			t.Fatalf("unexpected leaves: %+v (%v)", leaves, err)
+		}
+		channels, err := s.ListChannels(ctx)
+		if err != nil || len(channels) != 1 || channels[0].Slug != "adm-ch" {
+			t.Fatalf("unexpected channels: %+v (%v)", channels, err)
+		}
+		logs, err := s.ListAuditLogs(ctx, 10)
+		if err != nil || len(logs) != 2 || logs[0].Action != "policy.update" {
+			t.Fatalf("unexpected audit logs: %+v (%v)", logs, err)
+		}
+		stats, err := s.GetAdminStats(ctx, 20)
+		if err != nil {
+			t.Fatalf("get stats: %v", err)
+		}
+		if stats.ActiveRoots != 1 || stats.ActiveLeaves != 1 || stats.Channels != 1 || stats.MediaObjects != 1 || stats.MediaBytes != 256 || stats.ActiveInvites != 1 {
+			t.Fatalf("unexpected stats: %+v", stats)
+		}
+	})
 }

@@ -104,6 +104,26 @@ type MediaObjectRecord struct {
 	CreatedAtMs int64
 }
 
+type AuditLogRecord struct {
+	AuditID     [16]byte
+	Action      string
+	Actor       string
+	Target      string
+	DetailJSON  string
+	CreatedAtMs int64
+}
+
+type AdminStats struct {
+	ActiveRoots    int64
+	RevokedRoots   int64
+	ActiveLeaves   int64
+	Channels       int64
+	BufferedDeltas int64
+	MediaObjects   int64
+	MediaBytes     int64
+	ActiveInvites  int64
+}
+
 type PolicyStore interface {
 	GetPolicy(ctx context.Context) (PolicyRecord, error)
 	PutPolicy(ctx context.Context, p PolicyRecord) error
@@ -171,6 +191,16 @@ type MediaMetaStore interface {
 	DeleteExpiredMediaObjects(ctx context.Context, nowMs int64) ([]MediaObjectRecord, error)
 }
 
+type AdminStore interface {
+	ListInvites(ctx context.Context) ([]InviteRecord, error)
+	ListRoots(ctx context.Context) ([]RootRecord, error)
+	ListAllLeaves(ctx context.Context) ([]LeafRecord, error)
+	ListChannels(ctx context.Context) ([]ChannelRecord, error)
+	AppendAuditLog(ctx context.Context, rec AuditLogRecord) error
+	ListAuditLogs(ctx context.Context, limit int) ([]AuditLogRecord, error)
+	GetAdminStats(ctx context.Context, nowMs int64) (AdminStats, error)
+}
+
 type Store interface {
 	PolicyStore
 	InviteStore
@@ -180,5 +210,6 @@ type Store interface {
 	BlockStore
 	BufferStore
 	MediaMetaStore
+	AdminStore
 	Close() error
 }

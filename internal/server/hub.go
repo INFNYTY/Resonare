@@ -85,6 +85,33 @@ func (h *Hub) IsRootOnline(rootPub []byte) bool {
 	return online
 }
 
+func (h *Hub) OnlineStats() (int, int) {
+	h.mu.RLock()
+	roots := len(h.byRoot)
+	conns := len(h.byID)
+	h.mu.RUnlock()
+	return roots, conns
+}
+
+func (h *Hub) DisconnectRoot(rootPub []byte) int {
+	key := hex.EncodeToString(rootPub)
+	var closers []func()
+	h.mu.Lock()
+	group := h.byRoot[key]
+	for id, conn := range group {
+		if conn.closeFn != nil {
+			closers = append(closers, conn.closeFn)
+		}
+		delete(h.byID, id)
+	}
+	delete(h.byRoot, key)
+	h.mu.Unlock()
+	for _, fn := range closers {
+		fn()
+	}
+	return len(closers)
+}
+
 func (h *Hub) SendToConn(connID uint64, raw []byte) bool {
 	h.mu.RLock()
 	conn := h.byID[connID]

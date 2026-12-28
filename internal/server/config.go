@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/ed25519"
+	"io/fs"
 	"time"
 
 	"github.com/INFNYTY/resonare/internal/server/hooks"
@@ -27,6 +28,9 @@ type Config struct {
 	SendQueueSize           int
 	WriteTimeout            time.Duration
 	IdleUnauthTimeout       time.Duration
+	AdminToken              string
+	AdminUI                 fs.FS
+	MediaMode               string
 }
 
 func (c *Config) ValidateAndNormalize() error {

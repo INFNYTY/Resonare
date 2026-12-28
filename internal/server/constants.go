@@ -22,6 +22,20 @@ const (
 	PathWS      = "/ws"
 	PathHealthz = "/healthz"
 
+	PathAdminPrefix          = "/admin"
+	PathAdminAPIStatus       = "/admin/api/status"
+	PathAdminAPIPolicy       = "/admin/api/policy"
+	PathAdminAPIInvites      = "/admin/api/invites"
+	PathAdminAPIInvitesRevoke = "/admin/api/invites/revoke"
+	PathAdminAPIIdentities   = "/admin/api/identities"
+	PathAdminAPIRootsRevoke  = "/admin/api/roots/revoke"
+	PathAdminAPIChannels     = "/admin/api/channels"
+	PathAdminAPIAudit        = "/admin/api/audit"
+	PathAdminAPISweep        = "/admin/api/sweep"
+
+	HeaderAdminToken     = "X-Resonare-Admin-Token"
+	DefaultAuditLogLimit = 100
+
 	ChallengeNonceBytes     = 32
 	JoinTokenBytes          = 16
 	MaxSyncBridgeChunkBytes = 512 * 1024
