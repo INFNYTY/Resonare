@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -32,7 +33,59 @@ func hmacSHA256Bytes(key, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
+func rfc3986EscapeTest(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+func checkS3SigV4Presigned(r *http.Request, accessKey, secretKey, region string) bool {
+	q := r.URL.Query()
+	gotSig := q.Get("X-Amz-Signature")
+	amzDate := q.Get("X-Amz-Date")
+	cred := q.Get("X-Amz-Credential")
+	if gotSig == "" || len(amzDate) < 8 || q.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || q.Get("X-Amz-SignedHeaders") != "host" {
+		return false
+	}
+	dateStamp := amzDate[:8]
+	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, region)
+	if cred != accessKey+"/"+scope {
+		return false
+	}
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		if k == "X-Amz-Signature" {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, rfc3986EscapeTest(k)+"="+rfc3986EscapeTest(q.Get(k)))
+	}
+	cr := strings.Join([]string{r.Method, r.URL.EscapedPath(), strings.Join(parts, "&"), fmt.Sprintf("host:%s\n", r.Host), "host", "UNSIGNED-PAYLOAD"}, "\n")
+	crHash := sha256.Sum256([]byte(cr))
+	sts := strings.Join([]string{"AWS4-HMAC-SHA256", amzDate, scope, hex.EncodeToString(crHash[:])}, "\n")
+	kDate := hmacSHA256Bytes([]byte("AWS4"+secretKey), []byte(dateStamp))
+	kRegion := hmacSHA256Bytes(kDate, []byte(region))
+	kService := hmacSHA256Bytes(kRegion, []byte("s3"))
+	kSigning := hmacSHA256Bytes(kService, []byte("aws4_request"))
+	sig := hex.EncodeToString(hmacSHA256Bytes(kSigning, []byte(sts)))
+	return hmac.Equal([]byte(gotSig), []byte(sig))
+}
+
 func checkS3SigV4(r *http.Request, body []byte, accessKey, secretKey, region string) bool {
+	if r.URL.Query().Get("X-Amz-Signature") != "" {
+		return checkS3SigV4Presigned(r, accessKey, secretKey, region)
+	}
 	auth := r.Header.Get("Authorization")
 	if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
 		return false

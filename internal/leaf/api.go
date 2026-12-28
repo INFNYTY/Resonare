@@ -1106,6 +1106,121 @@ func (s *Service) Handler() http.Handler {
 		_, _ = w.Write(res.Data)
 	})
 
+	mux.HandleFunc("GET "+PathAPIStickers, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.ListFavoriteStickers(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST "+PathAPIStickersImport, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ContentType string `json:"contentType"`
+			DataBase64  string `json:"dataBase64"`
+			Width       int    `json:"width"`
+			Height      int    `json:"height"`
+			Alt         string `json:"alt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(req.DataBase64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		view, err := s.ImportSticker(r.Context(), req.ContentType, raw, req.Width, req.Height, req.Alt)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, view)
+	})
+	mux.HandleFunc("POST "+PathAPIStickersFavorite, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SHA256   string `json:"sha256"`
+			Favorite bool   `json:"favorite"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.SetStickerFavorite(r.Context(), req.SHA256, req.Favorite); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPIStickersSend, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID   string `json:"serverId"`
+			ChannelID  string `json:"channelId"`
+			SenderLeaf string `json:"senderLeaf"`
+			TargetLeaf string `json:"targetLeaf"`
+			SHA256     string `json:"sha256"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		sender, err := hex.DecodeString(req.SenderLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var target []byte
+		if req.TargetLeaf != "" {
+			target, err = hex.DecodeString(req.TargetLeaf)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		msg, err := s.SendStickerMessage(r.Context(), req.ServerID, chID, sender, target, req.SHA256)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, msg)
+	})
+	mux.HandleFunc("GET "+PathAPIStickersBlob, func(w http.ResponseWriter, r *http.Request) {
+		shaHex := r.URL.Query().Get("sha256")
+		serverID := r.URL.Query().Get("serverId")
+		var chID, objID [16]byte
+		if v := r.URL.Query().Get("channelId"); v != "" {
+			chID, _ = decodeHexID(v)
+		}
+		if v := r.URL.Query().Get("objectId"); v != "" {
+			objID, _ = decodeHexID(v)
+		}
+		var viewer []byte
+		if v := r.URL.Query().Get("viewerLeaf"); v != "" {
+			viewer, _ = hex.DecodeString(v)
+		}
+		data, ct, hit, err := s.GetStickerBlob(r.Context(), shaHex, serverID, chID, objID, viewer)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		if hit {
+			w.Header().Set("X-Sticker-Cache", "hit")
+		} else {
+			w.Header().Set("X-Sticker-Cache", "miss")
+		}
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", ct)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	})
+
 	mux.HandleFunc("GET "+PathAPIStylePacks, func(w http.ResponseWriter, r *http.Request) {
 		out, err := s.ListStylePacks(r.Context())
 		if err != nil {

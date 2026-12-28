@@ -76,12 +76,19 @@ type AuthResult struct {
 }
 
 type ServerPolicyPayload struct {
-	Version               uint64 `cbor:"v" json:"v"`
-	AllowDME2EE           bool   `cbor:"dm_e2ee" json:"dm_e2ee"`
-	RequireBotDeclaration bool   `cbor:"bot_decl" json:"bot_decl"`
-	AllowPublicCreate     bool   `cbor:"pub_create" json:"pub_create"`
-	BufferRetentionSec    int64  `cbor:"ret_sec" json:"ret_sec"`
-	UpdatedAtMs           int64  `cbor:"ts" json:"ts"`
+	Version                 uint64 `cbor:"v" json:"v"`
+	AllowDME2EE             bool   `cbor:"dm_e2ee" json:"dm_e2ee"`
+	RequireBotDeclaration   bool   `cbor:"bot_decl" json:"bot_decl"`
+	AllowPublicCreate       bool   `cbor:"pub_create" json:"pub_create"`
+	AllowPrivateCreate      bool   `cbor:"priv_create,omitempty" json:"priv_create"`
+	BufferRetentionSec      int64  `cbor:"ret_sec" json:"ret_sec"`
+	MediaRetentionSec       int64  `cbor:"media_ret_sec,omitempty" json:"media_ret_sec"`
+	MaxLeavesPerRoot        int64  `cbor:"max_leaves,omitempty" json:"max_leaves"`
+	MaxChannelsPerRoot      int64  `cbor:"max_ch_root,omitempty" json:"max_ch_root"`
+	MaxPersonalPerLeaf      int64  `cbor:"max_pers_leaf,omitempty" json:"max_pers_leaf"`
+	MaxMediaBytes           int64  `cbor:"max_media_bytes,omitempty" json:"max_media_bytes"`
+	MaxChannelCreatePerHour int64  `cbor:"ch_rate_hr,omitempty" json:"ch_rate_hr"`
+	UpdatedAtMs             int64  `cbor:"ts" json:"ts"`
 }
 
 type InviteRedeemParams struct {
@@ -143,14 +150,24 @@ type ChannelLeaveParams struct {
 	LeafPub   []byte   `cbor:"leaf"`
 }
 
+type StickerRef struct {
+	SHA256      []byte   `cbor:"sha"`
+	ObjectID    [16]byte `cbor:"oid,omitempty"`
+	ContentType string   `cbor:"ct"`
+	Width       int      `cbor:"w,omitempty"`
+	Height      int      `cbor:"h,omitempty"`
+	Alt         string   `cbor:"alt,omitempty"`
+}
+
 type ChannelMessagePayload struct {
-	MessageID     [16]byte   `cbor:"mid"`
-	ChannelID     [16]byte   `cbor:"ch"`
-	Text          string     `cbor:"txt"`
-	ReplyTo       []byte     `cbor:"re,omitempty"`
-	Mentions      [][]byte   `cbor:"men,omitempty"`
-	AttachmentIDs [][16]byte `cbor:"att,omitempty"`
-	SentAtMs      int64      `cbor:"ts"`
+	MessageID     [16]byte    `cbor:"mid"`
+	ChannelID     [16]byte    `cbor:"ch"`
+	Text          string      `cbor:"txt"`
+	ReplyTo       []byte      `cbor:"re,omitempty"`
+	Mentions      [][]byte    `cbor:"men,omitempty"`
+	AttachmentIDs [][16]byte  `cbor:"att,omitempty"`
+	Sticker       *StickerRef `cbor:"stk,omitempty"`
+	SentAtMs      int64       `cbor:"ts"`
 }
 
 type MessageSendParams struct {

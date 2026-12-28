@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,11 +20,47 @@ import (
 	"github.com/INFNYTY/resonare/internal/server/store"
 	"github.com/INFNYTY/resonare/internal/server/store/postgres"
 	"github.com/INFNYTY/resonare/internal/server/store/sqlite"
+	"github.com/INFNYTY/resonare/pkg/protocol"
 )
+
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if v == "" {
+		return fallback
+	}
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func envInt64(key string, fallback int64) int64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	if d, err := time.ParseDuration(v); err == nil {
+		return d
+	}
+	if sec, err := strconv.ParseInt(v, 10, 64); err == nil && sec > 0 {
+		return time.Duration(sec) * time.Second
+	}
+	return fallback
+}
 
 func main() {
 	addr := flag.String("addr", server.DefaultListenAddr, "listen address")
 	host := flag.String("host", server.DefaultHostServer, "server domain identifier")
+	publicBaseURL := flag.String("public-url", os.Getenv("RESONARE_PUBLIC_URL"), "public HTTP base URL for local media tickets")
 	dbDriver := flag.String("db-driver", "sqlite", "database driver (sqlite or postgres)")
 	dsn := flag.String("dsn", "resonare-server.db", "database DSN or SQLite path")
 	mediaDir := flag.String("media-dir", os.Getenv("RESONARE_MEDIA_DIR"), "local media buffer directory")
@@ -67,30 +105,56 @@ func main() {
 	s3Bucket := os.Getenv("RESONARE_S3_BUCKET")
 	if s3Endpoint != "" && s3Bucket != "" {
 		mediaStore = media.NewS3Store(media.S3Config{
-			Endpoint:  s3Endpoint,
-			Bucket:    s3Bucket,
-			Region:    os.Getenv("RESONARE_S3_REGION"),
-			AccessKey: os.Getenv("RESONARE_S3_ACCESS_KEY"),
-			SecretKey: os.Getenv("RESONARE_S3_SECRET_KEY"),
+			Endpoint:       s3Endpoint,
+			PublicEndpoint: os.Getenv("RESONARE_S3_PUBLIC_ENDPOINT"),
+			Bucket:         s3Bucket,
+			Region:         os.Getenv("RESONARE_S3_REGION"),
+			AccessKey:      os.Getenv("RESONARE_S3_ACCESS_KEY"),
+			SecretKey:      os.Getenv("RESONARE_S3_SECRET_KEY"),
 		})
-		mediaMode = "s3"
+		mediaMode = "s3-direct"
 	} else if *mediaDir != "" {
 		mediaStore, err = media.NewLocalStore(*mediaDir)
 		if err != nil {
 			log.Fatalf("open local media store: %v", err)
 		}
-		mediaMode = "local"
+		mediaMode = "local-http"
+	}
+
+	bufRet := envDuration("RESONARE_BUFFER_RETENTION", server.DefaultBufferRetention)
+	mediaRet := envDuration("RESONARE_MEDIA_RETENTION", server.DefaultMediaRetention)
+	maxMediaMB := envInt64("RESONARE_MAX_MEDIA_MB", server.DefaultMaxMediaBytes/(1024*1024))
+	if maxMediaMB <= 0 {
+		maxMediaMB = 10
+	}
+
+	initialPol := &protocol.ServerPolicyPayload{
+		AllowDME2EE:             envBool("RESONARE_ALLOW_DM_E2EE", true),
+		RequireBotDeclaration:   envBool("RESONARE_REQUIRE_BOT_DECLARATION", false),
+		AllowPublicCreate:       envBool("RESONARE_ALLOW_PUBLIC_CREATE", server.DefaultAllowPublicCreate),
+		AllowPrivateCreate:      envBool("RESONARE_ALLOW_PRIVATE_CREATE", server.DefaultAllowPrivateCreate),
+		BufferRetentionSec:      int64(bufRet.Seconds()),
+		MediaRetentionSec:       int64(mediaRet.Seconds()),
+		MaxLeavesPerRoot:        envInt64("RESONARE_MAX_LEAVES_PER_ROOT", server.DefaultMaxLeavesPerRoot),
+		MaxChannelsPerRoot:      envInt64("RESONARE_MAX_CHANNELS_PER_ROOT", server.DefaultMaxChannelsPerRoot),
+		MaxPersonalPerLeaf:      envInt64("RESONARE_MAX_PERSONAL_PER_LEAF", server.DefaultMaxPersonalPerLeaf),
+		MaxMediaBytes:           maxMediaMB * 1024 * 1024,
+		MaxChannelCreatePerHour: envInt64("RESONARE_CHANNEL_RATE_PER_HOUR", server.DefaultMaxChannelCreatePerHour),
 	}
 
 	srv, err := server.New(server.Config{
-		HostServer:    *host,
-		ServerPrivKey: ed25519.NewKeyFromSeed(serverSeed),
-		MasterKey:     masterKey,
-		Store:         st,
-		MediaStore:    mediaStore,
-		MediaMode:     mediaMode,
-		AdminToken:    *adminToken,
-		AdminUI:       embeddedAdminUI(),
+		HostServer:      *host,
+		PublicBaseURL:   *publicBaseURL,
+		ServerPrivKey:   ed25519.NewKeyFromSeed(serverSeed),
+		MasterKey:       masterKey,
+		Store:           st,
+		MediaStore:      mediaStore,
+		MediaMode:       mediaMode,
+		BufferRetention: bufRet,
+		MediaRetention:  mediaRet,
+		InitialPolicy:   initialPol,
+		AdminToken:      *adminToken,
+		AdminUI:         embeddedAdminUI(),
 	})
 	if err != nil {
 		log.Fatalf("create server: %v", err)

@@ -19,8 +19,18 @@ const (
 	DefaultIdleUnauthTimeout = 30 * time.Second
 	DefaultInviteTTL         = 24 * time.Hour
 
-	PathWS      = "/ws"
-	PathHealthz = "/healthz"
+	DefaultAllowPublicCreate       = true
+	DefaultAllowPrivateCreate      = true
+	DefaultMaxLeavesPerRoot        = int64(8)
+	DefaultMaxChannelsPerRoot      = int64(10)
+	DefaultMaxPersonalPerLeaf      = int64(1)
+	DefaultMaxMediaBytes           = int64(10 * 1024 * 1024)
+	DefaultMaxChannelCreatePerHour = int64(10)
+	MediaTicketTTL                 = 5 * time.Minute
+
+	PathWS        = "/ws"
+	PathHealthz   = "/healthz"
+	PathMediaBlob = "/media/blob"
 
 	PathAdminPrefix          = "/admin"
 	PathAdminAPIStatus       = "/admin/api/status"

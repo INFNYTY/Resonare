@@ -9,10 +9,12 @@ import (
 	"github.com/INFNYTY/resonare/internal/server/media"
 	"github.com/INFNYTY/resonare/internal/server/store"
 	"github.com/INFNYTY/resonare/pkg/crypto"
+	"github.com/INFNYTY/resonare/pkg/protocol"
 )
 
 type Config struct {
 	HostServer              string
+	PublicBaseURL           string
 	ServerPrivKey           ed25519.PrivateKey
 	MasterKey               []byte
 	DisableAtRestEncryption bool
@@ -31,6 +33,7 @@ type Config struct {
 	AdminToken              string
 	AdminUI                 fs.FS
 	MediaMode               string
+	InitialPolicy           *protocol.ServerPolicyPayload
 }
 
 func (c *Config) ValidateAndNormalize() error {

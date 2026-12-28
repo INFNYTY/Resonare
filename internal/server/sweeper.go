@@ -39,12 +39,22 @@ func (sw *Sweeper) SweepOnce(ctx context.Context) (int64, int64, error) {
 	if err != nil {
 		return deltas, 0, err
 	}
+	_, _ = sw.store.DeleteExpiredMediaFingerprints(ctx, nowMs)
 	expiredMedia, err := sw.store.DeleteExpiredMediaObjects(ctx, nowMs)
 	var deletedMedia int64
 	if err == nil {
-		deletedMedia = int64(len(expiredMedia))
-		if sw.media != nil {
-			for _, obj := range expiredMedia {
+		seen := make(map[string]struct{}, len(expiredMedia))
+		for _, obj := range expiredMedia {
+			if _, ok := seen[obj.StorageKey]; ok {
+				continue
+			}
+			seen[obj.StorageKey] = struct{}{}
+			activeRefs, refErr := sw.store.CountActiveMediaByStorageKey(ctx, obj.StorageKey, nowMs)
+			if refErr != nil || activeRefs > 0 {
+				continue
+			}
+			deletedMedia++
+			if sw.media != nil {
 				_ = sw.media.Delete(ctx, obj.StorageKey)
 			}
 		}

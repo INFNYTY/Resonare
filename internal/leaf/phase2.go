@@ -1,9 +1,15 @@
 package leaf
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
 
 	"github.com/INFNYTY/resonare/pkg/crypto"
 	"github.com/INFNYTY/resonare/pkg/protocol"
@@ -178,10 +184,54 @@ func (s *Service) SendCardMessage(ctx context.Context, serverID string, channelI
 }
 
 func (s *Service) UploadMedia(ctx context.Context, serverID string, channelID [16]byte, uploaderLeaf []byte, contentType string, data []byte) (protocol.MediaUploadResult, error) {
+	return s.UploadMediaWithDedupe(ctx, serverID, channelID, uploaderLeaf, contentType, data, false)
+}
+
+func (s *Service) UploadMediaWithDedupe(ctx context.Context, serverID string, channelID [16]byte, uploaderLeaf []byte, contentType string, data []byte, dedupe bool) (protocol.MediaUploadResult, error) {
 	conn, err := s.getConn(serverID)
 	if err != nil {
 		return protocol.MediaUploadResult{}, err
 	}
+	var shaBytes []byte
+	if dedupe {
+		sum := sha256.Sum256(data)
+		shaBytes = sum[:]
+	}
+	var initRes protocol.MediaUploadInitResult
+	initErr := conn.Call(ctx, protocol.MethodMediaUploadInit, protocol.MediaUploadInitParams{
+		ChannelID:   channelID,
+		Uploader:    uploaderLeaf,
+		ContentType: contentType,
+		SizeBytes:   int64(len(data)),
+		SHA256:      shaBytes,
+		Dedupe:      dedupe,
+	}, &initRes)
+	if initErr == nil {
+		if initRes.Mode == protocol.MediaModeDeduped {
+			return protocol.MediaUploadResult{
+				ObjectID:    initRes.ObjectID,
+				SizeBytes:   int64(len(data)),
+				ExpiresAtMs: initRes.ExpiresAtMs,
+			}, nil
+		}
+		if initRes.Mode == protocol.MediaModePresigned && initRes.UploadURL != "" {
+			if err := httpPutDirect(ctx, initRes.UploadURL, contentType, initRes.UploadHeaders, data); err != nil {
+				return protocol.MediaUploadResult{}, err
+			}
+			var commitRes protocol.MediaUploadResult
+			if err := conn.Call(ctx, protocol.MethodMediaUploadCommit, protocol.MediaUploadCommitParams{
+				ChannelID: channelID,
+				Uploader:  uploaderLeaf,
+				ObjectID:  initRes.ObjectID,
+				SHA256:    shaBytes,
+				Dedupe:    dedupe,
+			}, &commitRes); err != nil {
+				return protocol.MediaUploadResult{}, err
+			}
+			return commitRes, nil
+		}
+	}
+
 	var res protocol.MediaUploadResult
 	err = conn.Call(ctx, protocol.MethodMediaUpload, protocol.MediaUploadParams{
 		ChannelID:   channelID,
@@ -192,10 +242,74 @@ func (s *Service) UploadMedia(ctx context.Context, serverID string, channelID [1
 	return res, err
 }
 
+func httpPutDirect(ctx context.Context, targetURL, contentType string, headers map[string]string, data []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	req.ContentLength = int64(len(data))
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("direct media put failed: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func httpGetDirect(ctx context.Context, targetURL string, maxBytes int64) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("direct media get failed: status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	return data, resp.Header.Get("Content-Type"), nil
+}
+
 func (s *Service) DownloadMedia(ctx context.Context, serverID string, channelID, objectID [16]byte, viewerLeaf []byte) (protocol.MediaDownloadResult, error) {
 	conn, err := s.getConn(serverID)
 	if err != nil {
 		return protocol.MediaDownloadResult{}, err
+	}
+	var urlRes protocol.MediaDownloadURLResult
+	if err := conn.Call(ctx, protocol.MethodMediaDownloadURL, protocol.MediaDownloadURLParams{
+		ChannelID:  channelID,
+		ViewerLeaf: viewerLeaf,
+		ObjectID:   objectID,
+	}, &urlRes); err == nil && urlRes.URL != "" {
+		data, ct, getErr := httpGetDirect(ctx, urlRes.URL, 50*1024*1024)
+		if getErr == nil {
+			if urlRes.ContentType != "" {
+				ct = urlRes.ContentType
+			}
+			return protocol.MediaDownloadResult{
+				ObjectID:    urlRes.ObjectID,
+				ContentType: ct,
+				Data:        data,
+			}, nil
+		}
+		return protocol.MediaDownloadResult{}, getErr
 	}
 	var res protocol.MediaDownloadResult
 	err = conn.Call(ctx, protocol.MethodMediaDownload, protocol.MediaDownloadParams{

@@ -96,6 +96,22 @@ func (a *Adapter) GetPolicy(ctx context.Context) (store.PolicyRecord, error) {
 	rec.AllowDME2EE = intToBool(allowDM)
 	rec.RequireBotDeclaration = intToBool(requireBot)
 	rec.AllowPublicCreate = intToBool(allowPub)
+	rec.AllowPrivateCreate = true
+	if len(rec.SignedPolicyBytes) > 0 {
+		var signed protocol.SignedObject
+		if protocol.UnmarshalCBOR(rec.SignedPolicyBytes, &signed) == nil {
+			var payload protocol.ServerPolicyPayload
+			if protocol.UnmarshalCBOR(signed.Payload, &payload) == nil {
+				rec.AllowPrivateCreate = payload.AllowPrivateCreate
+				rec.MediaRetentionSec = payload.MediaRetentionSec
+				rec.MaxLeavesPerRoot = payload.MaxLeavesPerRoot
+				rec.MaxChannelsPerRoot = payload.MaxChannelsPerRoot
+				rec.MaxPersonalPerLeaf = payload.MaxPersonalPerLeaf
+				rec.MaxMediaBytes = payload.MaxMediaBytes
+				rec.MaxChannelCreatePerHour = payload.MaxChannelCreatePerHour
+			}
+		}
+	}
 	return rec, nil
 }
 
@@ -1252,6 +1268,98 @@ func (a *Adapter) DeleteExpiredMediaObjects(ctx context.Context, nowMs int64) ([
 		return nil, err
 	}
 	return out, tx.Commit()
+}
+
+func (a *Adapter) CountActiveLeavesByRoot(ctx context.Context, rootPub []byte) (int64, error) {
+	query := fmt.Sprintf(`SELECT COUNT(*) FROM leaf_identities WHERE root_pub = %s AND status = %s`, a.p(1), a.p(2))
+	var n int64
+	err := a.db.QueryRowContext(ctx, query, rootPub, store.StatusActive).Scan(&n)
+	return n, err
+}
+
+func (a *Adapter) CountOwnedChannelsByRoot(ctx context.Context, rootPub []byte) (int64, error) {
+	query := fmt.Sprintf(
+		`SELECT COUNT(DISTINCT m.channel_id)
+		 FROM channel_members m
+		 JOIN channels c ON c.channel_id = m.channel_id
+		 WHERE m.root_pub = %s AND m.role = %s AND m.state = %s AND c.kind IN (%s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5),
+	)
+	var n int64
+	err := a.db.QueryRowContext(ctx, query, rootPub, protocol.MemberRoleOwner, store.MemberStateActive, protocol.ChannelKindPublic, protocol.ChannelKindPrivate).Scan(&n)
+	return n, err
+}
+
+func (a *Adapter) CountOwnedPersonalByLeaf(ctx context.Context, leafPub []byte) (int64, error) {
+	query := fmt.Sprintf(
+		`SELECT COUNT(DISTINCT m.channel_id)
+		 FROM channel_members m
+		 JOIN channels c ON c.channel_id = m.channel_id
+		 WHERE m.leaf_pub = %s AND m.role = %s AND m.state = %s AND c.kind = %s`,
+		a.p(1), a.p(2), a.p(3), a.p(4),
+	)
+	var n int64
+	err := a.db.QueryRowContext(ctx, query, leafPub, protocol.MemberRoleOwner, store.MemberStateActive, protocol.ChannelKindPersonal).Scan(&n)
+	return n, err
+}
+
+func (a *Adapter) PutMediaFingerprint(ctx context.Context, fp store.MediaFingerprintRecord) error {
+	query := fmt.Sprintf(
+		`INSERT INTO media_fingerprints (sha256, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s)
+		 ON CONFLICT (sha256) DO UPDATE SET
+		   expires_at_ms = CASE WHEN EXCLUDED.expires_at_ms > media_fingerprints.expires_at_ms THEN EXCLUDED.expires_at_ms ELSE media_fingerprints.expires_at_ms END`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+	)
+	_, err := a.db.ExecContext(ctx, query, fp.SHA256[:], fp.StorageKey, fp.ContentType, fp.SizeBytes, fp.ExpiresAtMs, fp.CreatedAtMs)
+	return err
+}
+
+func (a *Adapter) GetMediaFingerprintBySHA256(ctx context.Context, sha [32]byte, nowMs int64) (store.MediaFingerprintRecord, error) {
+	var rec store.MediaFingerprintRecord
+	var shaRaw []byte
+	query := fmt.Sprintf(
+		`SELECT sha256, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms
+		 FROM media_fingerprints WHERE sha256 = %s AND (expires_at_ms = 0 OR expires_at_ms > %s)`,
+		a.p(1), a.p(2),
+	)
+	err := a.db.QueryRowContext(ctx, query, sha[:], nowMs).Scan(&shaRaw, &rec.StorageKey, &rec.ContentType, &rec.SizeBytes, &rec.ExpiresAtMs, &rec.CreatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	rec.SHA256 = toHash(shaRaw)
+	return rec, err
+}
+
+func (a *Adapter) ExtendMediaFingerprintTTL(ctx context.Context, sha [32]byte, expiresAtMs int64) error {
+	query := fmt.Sprintf(
+		`UPDATE media_fingerprints SET expires_at_ms = %s WHERE sha256 = %s AND expires_at_ms < %s`,
+		a.p(1), a.p(2), a.p(3),
+	)
+	_, err := a.db.ExecContext(ctx, query, expiresAtMs, sha[:], expiresAtMs)
+	return err
+}
+
+func (a *Adapter) DeleteExpiredMediaFingerprints(ctx context.Context, nowMs int64) (int64, error) {
+	query := fmt.Sprintf(`DELETE FROM media_fingerprints WHERE expires_at_ms > 0 AND expires_at_ms <= %s`, a.p(1))
+	res, err := a.db.ExecContext(ctx, query, nowMs)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (a *Adapter) CountActiveMediaByStorageKey(ctx context.Context, storageKey string, nowMs int64) (int64, error) {
+	var objCount, fpCount int64
+	q1 := fmt.Sprintf(`SELECT COUNT(*) FROM media_objects WHERE storage_key = %s AND (expires_at_ms = 0 OR expires_at_ms > %s)`, a.p(1), a.p(2))
+	if err := a.db.QueryRowContext(ctx, q1, storageKey, nowMs).Scan(&objCount); err != nil {
+		return 0, err
+	}
+	q2 := fmt.Sprintf(`SELECT COUNT(*) FROM media_fingerprints WHERE storage_key = %s AND (expires_at_ms = 0 OR expires_at_ms > %s)`, a.p(1), a.p(2))
+	if err := a.db.QueryRowContext(ctx, q2, storageKey, nowMs).Scan(&fpCount); err != nil {
+		return 0, err
+	}
+	return objCount + fpCount, nil
 }
 
 func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64) (uint64, []store.MemberRecord, []store.DeltaRecord, error) {

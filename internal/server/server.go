@@ -21,6 +21,7 @@ type Server struct {
 	hub      *Hub
 	presence *PresenceHub
 	bridge   *SyncBridgeHub
+	chRate   *channelRateLimiter
 	sweeper  *Sweeper
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -41,11 +42,14 @@ func New(cfg Config) (*Server, error) {
 		hub:      hub,
 		presence: presence,
 		bridge:   bridge,
+		chRate:   newChannelRateLimiter(),
 		sweeper:  NewSweeper(cfg.Store, cfg.MediaStore, hub, bridge, cfg.Clock, cfg.SweepInterval),
 		mux:      http.NewServeMux(),
 	}
 	s.mux.HandleFunc("GET "+PathHealthz, s.handleHealthz)
 	s.mux.HandleFunc("GET "+PathWS, s.handleWS)
+	s.mux.HandleFunc("PUT "+PathMediaBlob, s.handleMediaBlobPut)
+	s.mux.HandleFunc("GET "+PathMediaBlob, s.handleMediaBlobGet)
 	s.registerAdminRoutes()
 	return s, nil
 }
@@ -53,12 +57,34 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) Start(ctx context.Context) error {
 	if _, err := s.cfg.Store.GetPolicy(ctx); errors.Is(err, store.ErrNotFound) {
 		defaultPol := protocol.ServerPolicyPayload{
-			Version:               1,
-			AllowDME2EE:           true,
-			RequireBotDeclaration: false,
-			AllowPublicCreate:     true,
-			BufferRetentionSec:    int64(s.cfg.BufferRetention.Seconds()),
-			UpdatedAtMs:           s.cfg.Clock().UnixMilli(),
+			Version:                 1,
+			AllowDME2EE:             true,
+			RequireBotDeclaration:   false,
+			AllowPublicCreate:       DefaultAllowPublicCreate,
+			AllowPrivateCreate:      DefaultAllowPrivateCreate,
+			BufferRetentionSec:      int64(s.cfg.BufferRetention.Seconds()),
+			MediaRetentionSec:       int64(s.cfg.MediaRetention.Seconds()),
+			MaxLeavesPerRoot:        DefaultMaxLeavesPerRoot,
+			MaxChannelsPerRoot:      DefaultMaxChannelsPerRoot,
+			MaxPersonalPerLeaf:      DefaultMaxPersonalPerLeaf,
+			MaxMediaBytes:           DefaultMaxMediaBytes,
+			MaxChannelCreatePerHour: DefaultMaxChannelCreatePerHour,
+			UpdatedAtMs:             s.cfg.Clock().UnixMilli(),
+		}
+		if s.cfg.InitialPolicy != nil {
+			ip := *s.cfg.InitialPolicy
+			ip.Version = 1
+			ip.UpdatedAtMs = s.cfg.Clock().UnixMilli()
+			if ip.BufferRetentionSec <= 0 {
+				ip.BufferRetentionSec = int64(s.cfg.BufferRetention.Seconds())
+			}
+			if ip.MediaRetentionSec <= 0 {
+				ip.MediaRetentionSec = int64(s.cfg.MediaRetention.Seconds())
+			}
+			if ip.MaxMediaBytes <= 0 {
+				ip.MaxMediaBytes = DefaultMaxMediaBytes
+			}
+			defaultPol = ip
 		}
 		if err := s.UpdatePolicy(ctx, defaultPol); err != nil {
 			return err
@@ -124,14 +150,43 @@ func (s *Server) UpdatePolicy(ctx context.Context, pol protocol.ServerPolicyPayl
 		return err
 	}
 	return s.cfg.Store.PutPolicy(ctx, store.PolicyRecord{
-		Version:               pol.Version,
-		AllowDME2EE:           pol.AllowDME2EE,
-		RequireBotDeclaration: pol.RequireBotDeclaration,
-		AllowPublicCreate:     pol.AllowPublicCreate,
-		BufferRetentionSec:    pol.BufferRetentionSec,
-		SignedPolicyBytes:     raw,
-		UpdatedAtMs:           pol.UpdatedAtMs,
+		Version:                 pol.Version,
+		AllowDME2EE:             pol.AllowDME2EE,
+		RequireBotDeclaration:   pol.RequireBotDeclaration,
+		AllowPublicCreate:       pol.AllowPublicCreate,
+		AllowPrivateCreate:      pol.AllowPrivateCreate,
+		BufferRetentionSec:      pol.BufferRetentionSec,
+		MediaRetentionSec:       pol.MediaRetentionSec,
+		MaxLeavesPerRoot:        pol.MaxLeavesPerRoot,
+		MaxChannelsPerRoot:      pol.MaxChannelsPerRoot,
+		MaxPersonalPerLeaf:      pol.MaxPersonalPerLeaf,
+		MaxMediaBytes:           pol.MaxMediaBytes,
+		MaxChannelCreatePerHour: pol.MaxChannelCreatePerHour,
+		SignedPolicyBytes:       raw,
+		UpdatedAtMs:             pol.UpdatedAtMs,
 	})
+}
+
+func (s *Server) allowChannelCreate(rootPub []byte, maxPerHour int64, nowMs int64) bool {
+	return s.chRate.Allow(rootPub, maxPerHour, nowMs)
+}
+
+func (s *Server) effectiveMediaRetention(pol store.PolicyRecord) time.Duration {
+	if pol.MediaRetentionSec > 0 {
+		return time.Duration(pol.MediaRetentionSec) * time.Second
+	}
+	return s.cfg.MediaRetention
+}
+
+func (s *Server) effectiveMaxMediaBytes(pol store.PolicyRecord) int64 {
+	if pol.MaxMediaBytes > 0 && pol.MaxMediaBytes <= mediaMaxBytesCeiling() {
+		return pol.MaxMediaBytes
+	}
+	return DefaultMaxMediaBytes
+}
+
+func mediaMaxBytesCeiling() int64 {
+	return 50 * 1024 * 1024
 }
 
 func (s *Server) SignedPolicy(ctx context.Context) (*protocol.SignedObject, error) {

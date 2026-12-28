@@ -1,9 +1,17 @@
 package media
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type BlobStore interface {
 	Put(ctx context.Context, key string, data []byte, contentType string) error
 	Get(ctx context.Context, key string) ([]byte, error)
 	Delete(ctx context.Context, key string) error
+}
+
+type Presigner interface {
+	PresignPut(key string, ttl time.Duration) (string, map[string]string, error)
+	PresignGet(key string, ttl time.Duration) (string, error)
 }

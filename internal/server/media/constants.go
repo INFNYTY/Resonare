@@ -1,10 +1,15 @@
 package media
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 const (
-	MaxMediaBytes   = 10 * 1024 * 1024
-	DefaultS3Region = "us-east-1"
+	MaxMediaBytes        = 50 * 1024 * 1024
+	DefaultS3Region      = "us-east-1"
+	DefaultPresignPutTTL = 2 * time.Minute
+	DefaultPresignGetTTL = 5 * time.Minute
 )
 
 var (

@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,7 @@ type sessionState struct {
 	registered     bool
 	botDeclared    bool
 	rootPub        []byte
+	httpOrigin     string
 	conn           *clientConn
 }
 
@@ -96,12 +99,21 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(protocol.MaxWireFrameBytes)
 
 	ctx, cancel := context.WithCancel(r.Context())
+	origin := s.cfg.PublicBaseURL
+	if origin == "" && r.Host != "" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		origin = scheme + "://" + r.Host
+	}
 	st := &sessionState{
-		srv:     s,
-		ws:      ws,
-		ctx:     ctx,
-		cancel:  cancel,
-		writeCh: make(chan []byte, s.cfg.SendQueueSize),
+		srv:        s,
+		ws:         ws,
+		ctx:        ctx,
+		cancel:     cancel,
+		writeCh:    make(chan []byte, s.cfg.SendQueueSize),
+		httpOrigin: strings.TrimRight(origin, "/"),
 	}
 	defer func() {
 		if st.conn != nil {
@@ -246,6 +258,12 @@ func (st *sessionState) handleRequest(req *protocol.RPCRequest) {
 		st.handleMediaUpload(req)
 	case protocol.MethodMediaDownload:
 		st.handleMediaDownload(req)
+	case protocol.MethodMediaUploadInit:
+		st.handleMediaUploadInit(req)
+	case protocol.MethodMediaUploadCommit:
+		st.handleMediaUploadCommit(req)
+	case protocol.MethodMediaDownloadURL:
+		st.handleMediaDownloadURL(req)
 	case protocol.MethodSyncBridgeRegister:
 		st.handleSyncBridgeRegister(req)
 	case protocol.MethodSyncBridgeOpen:
@@ -435,6 +453,20 @@ func (st *sessionState) handleLeafRegister(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "leaf identity fields mismatch")
 		return
 	}
+	existing, getErr := st.srv.cfg.Store.GetLeaf(st.ctx, payload.LeafPub)
+	if getErr == nil && bytes.Equal(existing.RootPub, st.rootPub) {
+		var prev protocol.CosignedObject
+		if protocol.UnmarshalCBOR(existing.CosignedBytes, &prev) == nil {
+			st.sendOK(req.ReqID, &prev)
+			return
+		}
+	}
+	if pol, polErr := st.srv.cfg.Store.GetPolicy(st.ctx); polErr == nil && pol.MaxLeavesPerRoot > 0 {
+		if count, cErr := st.srv.cfg.Store.CountActiveLeavesByRoot(st.ctx, st.rootPub); cErr == nil && count >= pol.MaxLeavesPerRoot {
+			st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "callsign limit reached for license")
+			return
+		}
+	}
 	cosigned, err := protocol.CosignObject(params.Identity, protocol.SignKindLeafIdentity, st.srv.cfg.ServerPrivKey)
 	if err != nil {
 		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
@@ -566,13 +598,58 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "unsupported channel kind")
 		return
 	}
-	addr, err := protocol.ParseChannelAddress(protocol.PublicChannelPrefix + params.Slug)
+	if !st.requireOwnedActiveLeaf(req.ReqID, params.CreatorLeaf) {
+		return
+	}
+	nowMs := st.srv.cfg.Clock().UnixMilli()
+	if pol, polErr := st.srv.cfg.Store.GetPolicy(st.ctx); polErr == nil {
+		if params.Kind == protocol.ChannelKindPublic && !pol.AllowPublicCreate {
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "public channel creation disabled by relay policy")
+			return
+		}
+		if params.Kind == protocol.ChannelKindPrivate && !pol.AllowPrivateCreate {
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "private channel creation disabled by relay policy")
+			return
+		}
+		if params.Kind == protocol.ChannelKindPersonal && pol.MaxPersonalPerLeaf > 0 {
+			if n, err := st.srv.cfg.Store.CountOwnedPersonalByLeaf(st.ctx, params.CreatorLeaf); err == nil && n >= pol.MaxPersonalPerLeaf {
+				st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "personal broadcast limit reached for callsign")
+				return
+			}
+		}
+		if (params.Kind == protocol.ChannelKindPublic || params.Kind == protocol.ChannelKindPrivate) && pol.MaxChannelsPerRoot > 0 {
+			if n, err := st.srv.cfg.Store.CountOwnedChannelsByRoot(st.ctx, st.rootPub); err == nil && n >= pol.MaxChannelsPerRoot {
+				st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "channel quota reached for license")
+				return
+			}
+		}
+		if pol.MaxChannelCreatePerHour > 0 && !st.srv.allowChannelCreate(st.rootPub, pol.MaxChannelCreatePerHour, nowMs) {
+			st.sendErr(req.ReqID, protocol.ErrCodeRateLimited, "channel creation rate limit exceeded")
+			return
+		}
+	}
+
+	rawSlug := strings.TrimSpace(params.Slug)
+	if rawSlug == "" {
+		rnd, err := crypto.RandomBytes(4)
+		if err != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+			return
+		}
+		prefix := "ch-"
+		if params.Kind == protocol.ChannelKindPersonal {
+			prefix = "bc-"
+		}
+		rawSlug = prefix + hex.EncodeToString(rnd)
+	}
+	addr, err := protocol.ParseChannelAddress(protocol.PublicChannelPrefix + rawSlug)
 	if err != nil {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid channel slug")
 		return
 	}
-	if !st.requireOwnedActiveLeaf(req.ReqID, params.CreatorLeaf) {
-		return
+	title := strings.TrimSpace(params.Title)
+	if title == "" {
+		title = addr.Slug
 	}
 
 	var joinToken string
@@ -594,10 +671,10 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		HostServer:    st.srv.cfg.HostServer,
 		Slug:          addr.Slug,
 		Kind:          params.Kind,
-		Title:         params.Title,
+		Title:         title,
 		JoinTokenHash: joinTokenHash,
 		NextSeq:       0,
-		CreatedAtMs:   st.srv.cfg.Clock().UnixMilli(),
+		CreatedAtMs:   nowMs,
 	}
 	owner := store.MemberRecord{
 		ChannelID: chID,

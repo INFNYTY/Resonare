@@ -10,18 +10,21 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type S3Config struct {
-	Endpoint  string
-	Bucket    string
-	Region    string
-	AccessKey string
-	SecretKey string
-	Client    *http.Client
-	Clock     func() time.Time
+	Endpoint       string
+	PublicEndpoint string
+	Bucket         string
+	Region         string
+	AccessKey      string
+	SecretKey      string
+	Client         *http.Client
+	Clock          func() time.Time
 }
 
 type S3Store struct {
@@ -39,6 +42,11 @@ func NewS3Store(cfg S3Config) *S3Store {
 		cfg.Clock = time.Now
 	}
 	cfg.Endpoint = strings.TrimRight(cfg.Endpoint, "/")
+	if cfg.PublicEndpoint == "" {
+		cfg.PublicEndpoint = cfg.Endpoint
+	} else {
+		cfg.PublicEndpoint = strings.TrimRight(cfg.PublicEndpoint, "/")
+	}
 	return &S3Store{cfg: cfg}
 }
 
@@ -47,6 +55,108 @@ func (s *S3Store) objectURL(key string) (string, error) {
 		return "", ErrInvalidKey
 	}
 	return s.cfg.Endpoint + "/" + url.PathEscape(s.cfg.Bucket) + "/" + url.PathEscape(key), nil
+}
+
+func (s *S3Store) publicObjectURL(key string) (string, error) {
+	if key == "" || strings.Contains(key, "..") || strings.ContainsAny(key, `\`) {
+		return "", ErrInvalidKey
+	}
+	return s.cfg.PublicEndpoint + "/" + url.PathEscape(s.cfg.Bucket) + "/" + url.PathEscape(key), nil
+}
+
+func rfc3986Escape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+func (s *S3Store) presign(method, key string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = DefaultPresignGetTTL
+	}
+	target, err := s.publicObjectURL(key)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		return "", err
+	}
+	now := s.cfg.Clock().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.cfg.Region)
+	credential := s.cfg.AccessKey + "/" + scope
+	expiresSec := strconv.FormatInt(int64(ttl.Seconds()), 10)
+	if int64(ttl.Seconds()) < 1 {
+		expiresSec = "1"
+	}
+
+	params := map[string]string{
+		"X-Amz-Algorithm":     "AWS4-HMAC-SHA256",
+		"X-Amz-Credential":    credential,
+		"X-Amz-Date":          amzDate,
+		"X-Amz-Expires":       expiresSec,
+		"X-Amz-SignedHeaders": "host",
+	}
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, rfc3986Escape(k)+"="+rfc3986Escape(params[k]))
+	}
+	canonicalQuery := strings.Join(parts, "&")
+
+	canonicalHeaders := fmt.Sprintf("host:%s\n", u.Host)
+	canonicalRequest := strings.Join([]string{
+		method,
+		u.EscapedPath(),
+		canonicalQuery,
+		canonicalHeaders,
+		"host",
+		"UNSIGNED-PAYLOAD",
+	}, "\n")
+
+	crHash := sha256.Sum256([]byte(canonicalRequest))
+	stringToSign := strings.Join([]string{
+		"AWS4-HMAC-SHA256",
+		amzDate,
+		scope,
+		hex.EncodeToString(crHash[:]),
+	}, "\n")
+
+	kDate := hmacSHA256([]byte("AWS4"+s.cfg.SecretKey), []byte(dateStamp))
+	kRegion := hmacSHA256(kDate, []byte(s.cfg.Region))
+	kService := hmacSHA256(kRegion, []byte("s3"))
+	kSigning := hmacSHA256(kService, []byte("aws4_request"))
+	sig := hex.EncodeToString(hmacSHA256(kSigning, []byte(stringToSign)))
+
+	return target + "?" + canonicalQuery + "&X-Amz-Signature=" + sig, nil
+}
+
+func (s *S3Store) PresignPut(key string, ttl time.Duration) (string, map[string]string, error) {
+	if ttl <= 0 {
+		ttl = DefaultPresignPutTTL
+	}
+	u, err := s.presign(http.MethodPut, key, ttl)
+	if err != nil {
+		return "", nil, err
+	}
+	return u, map[string]string{}, nil
+}
+
+func (s *S3Store) PresignGet(key string, ttl time.Duration) (string, error) {
+	return s.presign(http.MethodGet, key, ttl)
 }
 
 func hmacSHA256(key, data []byte) []byte {

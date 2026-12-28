@@ -93,7 +93,16 @@ const (
 	PathAPIMedia             = "/api/media"
 	PathAPIMediaUpload       = "/api/media/upload"
 	PathAPIMediaDownload     = "/api/media/download"
+	PathAPIStickers          = "/api/stickers"
+	PathAPIStickersImport    = "/api/stickers/import"
+	PathAPIStickersFavorite  = "/api/stickers/favorite"
+	PathAPIStickersSend      = "/api/stickers/send"
+	PathAPIStickersBlob      = "/api/stickers/blob"
 	PathAPIStylePacks        = "/api/style-packs"
+
+	MaxStickerBytes      = 2 * 1024 * 1024
+	MaxStickerCacheBytes = 200 * 1024 * 1024
+	StickerDirName       = "stickers"
 	PathAPIStyleSlots        = "/api/style-slots"
 	PathAPIExportBackup      = "/api/export/backup"
 	PathAPIImportBackup      = "/api/import/backup"

@@ -74,6 +74,9 @@ const (
 	MethodPresenceQuery      = "presence.query"
 	MethodMediaUpload        = "media.upload"
 	MethodMediaDownload      = "media.download"
+	MethodMediaUploadInit    = "media.upload_init"
+	MethodMediaUploadCommit  = "media.upload_commit"
+	MethodMediaDownloadURL   = "media.download_url"
 	MethodSyncBridgeRegister = "sync_bridge.register"
 	MethodSyncBridgeOpen     = "sync_bridge.open"
 	MethodSyncBridgeRelay    = "sync_bridge.relay"
@@ -94,7 +97,12 @@ const (
 	ErrCodeNotFound      = "not_found"
 	ErrCodeConflict      = "conflict"
 	ErrCodeRateLimited   = "rate_limited"
+	ErrCodeQuotaExceeded = "quota_exceeded"
 	ErrCodeInvalidInvite = "invalid_invite"
+
+	MediaModePresigned = "presigned"
+	MediaModeInline    = "inline"
+	MediaModeDeduped   = "deduped"
 	ErrCodeRevoked       = "revoked"
 	ErrCodeInternal      = "internal"
 

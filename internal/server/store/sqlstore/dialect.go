@@ -126,6 +126,16 @@ var SQLiteDialect = Dialect{
 			created_at_ms INTEGER NOT NULL
 		) STRICT`,
 		`CREATE INDEX IF NOT EXISTS idx_media_objects_expires ON media_objects(expires_at_ms)`,
+		`CREATE TABLE IF NOT EXISTS media_fingerprints (
+			sha256 BLOB PRIMARY KEY,
+			storage_key TEXT NOT NULL,
+			content_type TEXT NOT NULL,
+			size_bytes INTEGER NOT NULL,
+			expires_at_ms INTEGER NOT NULL,
+			created_at_ms INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX IF NOT EXISTS idx_media_fingerprints_expires ON media_fingerprints(expires_at_ms)`,
+		`CREATE INDEX IF NOT EXISTS idx_media_objects_storage_key ON media_objects(storage_key)`,
 		`CREATE TABLE IF NOT EXISTS audit_logs (
 			audit_id BLOB PRIMARY KEY,
 			action TEXT NOT NULL,
@@ -248,6 +258,16 @@ var PostgresDialect = Dialect{
 			created_at_ms BIGINT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_media_objects_expires ON media_objects(expires_at_ms)`,
+		`CREATE TABLE IF NOT EXISTS media_fingerprints (
+			sha256 BYTEA PRIMARY KEY,
+			storage_key TEXT NOT NULL,
+			content_type TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL,
+			expires_at_ms BIGINT NOT NULL,
+			created_at_ms BIGINT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_media_fingerprints_expires ON media_fingerprints(expires_at_ms)`,
+		`CREATE INDEX IF NOT EXISTS idx_media_objects_storage_key ON media_objects(storage_key)`,
 		`CREATE TABLE IF NOT EXISTS audit_logs (
 			audit_id BYTEA PRIMARY KEY,
 			action TEXT NOT NULL,

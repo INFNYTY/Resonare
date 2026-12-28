@@ -107,6 +107,45 @@ type MediaDownloadResult struct {
 	Data        []byte   `cbor:"data"`
 }
 
+type MediaUploadInitParams struct {
+	ChannelID   [16]byte `cbor:"ch"`
+	Uploader    []byte   `cbor:"up"`
+	ContentType string   `cbor:"ct"`
+	SizeBytes   int64    `cbor:"size"`
+	SHA256      []byte   `cbor:"sha,omitempty"`
+	Dedupe      bool     `cbor:"dedupe,omitempty"`
+}
+
+type MediaUploadInitResult struct {
+	Mode          string            `cbor:"mode"`
+	ObjectID      [16]byte          `cbor:"oid"`
+	UploadURL     string            `cbor:"url,omitempty"`
+	UploadHeaders map[string]string `cbor:"hdr,omitempty"`
+	ExpiresAtMs   int64             `cbor:"exp"`
+}
+
+type MediaUploadCommitParams struct {
+	ChannelID [16]byte `cbor:"ch"`
+	Uploader  []byte   `cbor:"up"`
+	ObjectID  [16]byte `cbor:"oid"`
+	SHA256    []byte   `cbor:"sha,omitempty"`
+	Dedupe    bool     `cbor:"dedupe,omitempty"`
+}
+
+type MediaDownloadURLParams struct {
+	ChannelID  [16]byte `cbor:"ch"`
+	ViewerLeaf []byte   `cbor:"viewer"`
+	ObjectID   [16]byte `cbor:"oid"`
+}
+
+type MediaDownloadURLResult struct {
+	ObjectID    [16]byte `cbor:"oid"`
+	URL         string   `cbor:"url"`
+	ContentType string   `cbor:"ct"`
+	SizeBytes   int64    `cbor:"size"`
+	ExpiresAtMs int64    `cbor:"exp"`
+}
+
 type SyncBridgeRegisterParams struct {
 	OfferID      [16]byte `cbor:"oid"`
 	ChannelID    [16]byte `cbor:"ch"`

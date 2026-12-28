@@ -80,6 +80,12 @@ func (st *sessionState) handleMediaUpload(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "media too large")
 		return
 	}
+	pol, _ := st.srv.cfg.Store.GetPolicy(st.ctx)
+	maxBytes := st.srv.effectiveMaxMediaBytes(pol)
+	if int64(len(params.Data)) > maxBytes {
+		st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "media exceeds relay size limit")
+		return
+	}
 	if !st.requireOwnedActiveLeaf(req.ReqID, params.Uploader) {
 		return
 	}
@@ -96,7 +102,7 @@ func (st *sessionState) handleMediaUpload(req *protocol.RPCRequest) {
 		return
 	}
 	nowMs := st.srv.cfg.Clock().UnixMilli()
-	expMs := nowMs + st.srv.cfg.MediaRetention.Milliseconds()
+	expMs := nowMs + st.srv.effectiveMediaRetention(pol).Milliseconds()
 	if err := st.srv.cfg.Store.PutMediaObject(st.ctx, store.MediaObjectRecord{
 		ObjectID:    objID,
 		ChannelID:   params.ChannelID,
@@ -160,6 +166,224 @@ func (st *sessionState) handleMediaDownload(req *protocol.RPCRequest) {
 		ObjectID:    rec.ObjectID,
 		ContentType: rec.ContentType,
 		Data:        data,
+	})
+}
+
+func (st *sessionState) handleMediaUploadInit(req *protocol.RPCRequest) {
+	if !st.requireRegistered(req.ReqID) {
+		return
+	}
+	if st.srv.cfg.MediaStore == nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "media storage not configured")
+		return
+	}
+	var params protocol.MediaUploadInitParams
+	if err := protocol.UnmarshalCBOR(req.Params, &params); err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
+		return
+	}
+	pol, _ := st.srv.cfg.Store.GetPolicy(st.ctx)
+	maxBytes := st.srv.effectiveMaxMediaBytes(pol)
+	if params.SizeBytes < 0 || params.SizeBytes > maxBytes {
+		st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "media exceeds relay size limit")
+		return
+	}
+	if !st.requireOwnedActiveLeaf(req.ReqID, params.Uploader) {
+		return
+	}
+	mem, err := st.srv.cfg.Store.GetMember(st.ctx, params.ChannelID, params.Uploader)
+	if err != nil || mem.State != store.MemberStateActive {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "not an active member")
+		return
+	}
+	nowMs := st.srv.cfg.Clock().UnixMilli()
+	expMs := nowMs + st.srv.effectiveMediaRetention(pol).Milliseconds()
+
+	if params.Dedupe && len(params.SHA256) == 32 {
+		var sha [32]byte
+		copy(sha[:], params.SHA256)
+		if fp, fpErr := st.srv.cfg.Store.GetMediaFingerprintBySHA256(st.ctx, sha, nowMs); fpErr == nil {
+			_ = st.srv.cfg.Store.ExtendMediaFingerprintTTL(st.ctx, sha, expMs)
+			objID := newUUIDv7()
+			if putErr := st.srv.cfg.Store.PutMediaObject(st.ctx, store.MediaObjectRecord{
+				ObjectID:    objID,
+				ChannelID:   params.ChannelID,
+				StorageKey:  fp.StorageKey,
+				ContentType: fp.ContentType,
+				SizeBytes:   fp.SizeBytes,
+				ExpiresAtMs: expMs,
+				CreatedAtMs: nowMs,
+			}); putErr == nil {
+				st.sendOK(req.ReqID, protocol.MediaUploadInitResult{
+					Mode:        protocol.MediaModeDeduped,
+					ObjectID:    objID,
+					ExpiresAtMs: expMs,
+				})
+				return
+			}
+		}
+	}
+
+	objID := newUUIDv7()
+	storageKey := hex.EncodeToString(objID[:])
+	var uploadURL string
+	var uploadHeaders map[string]string
+	mode := protocol.MediaModeInline
+
+	if presigner, ok := st.srv.cfg.MediaStore.(media.Presigner); ok {
+		u, hdrs, err := presigner.PresignPut(storageKey, media.DefaultPresignPutTTL)
+		if err != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+			return
+		}
+		uploadURL = u
+		uploadHeaders = hdrs
+		mode = protocol.MediaModePresigned
+	} else if st.httpOrigin != "" {
+		u, err := st.srv.buildMediaTicketURL(st.httpOrigin, mediaTicket{
+			Op:          "put",
+			StorageKey:  storageKey,
+			ContentType: params.ContentType,
+			MaxBytes:    maxBytes,
+			ExpiresAtMs: nowMs + MediaTicketTTL.Milliseconds(),
+		})
+		if err == nil {
+			uploadURL = u
+			uploadHeaders = map[string]string{}
+			mode = protocol.MediaModePresigned
+		}
+	}
+
+	if err := st.srv.cfg.Store.PutMediaObject(st.ctx, store.MediaObjectRecord{
+		ObjectID:    objID,
+		ChannelID:   params.ChannelID,
+		StorageKey:  storageKey,
+		ContentType: params.ContentType,
+		SizeBytes:   params.SizeBytes,
+		ExpiresAtMs: expMs,
+		CreatedAtMs: nowMs,
+	}); err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	st.sendOK(req.ReqID, protocol.MediaUploadInitResult{
+		Mode:          mode,
+		ObjectID:      objID,
+		UploadURL:     uploadURL,
+		UploadHeaders: uploadHeaders,
+		ExpiresAtMs:   expMs,
+	})
+}
+
+func (st *sessionState) handleMediaUploadCommit(req *protocol.RPCRequest) {
+	if !st.requireRegistered(req.ReqID) {
+		return
+	}
+	var params protocol.MediaUploadCommitParams
+	if err := protocol.UnmarshalCBOR(req.Params, &params); err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
+		return
+	}
+	if !st.requireOwnedActiveLeaf(req.ReqID, params.Uploader) {
+		return
+	}
+	mem, err := st.srv.cfg.Store.GetMember(st.ctx, params.ChannelID, params.Uploader)
+	if err != nil || mem.State != store.MemberStateActive {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "not an active member")
+		return
+	}
+	rec, err := st.srv.cfg.Store.GetMediaObject(st.ctx, params.ObjectID)
+	if errors.Is(err, store.ErrNotFound) || rec.ChannelID != params.ChannelID {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "media not found")
+		return
+	}
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	if params.Dedupe && len(params.SHA256) == 32 {
+		var sha [32]byte
+		copy(sha[:], params.SHA256)
+		_ = st.srv.cfg.Store.PutMediaFingerprint(st.ctx, store.MediaFingerprintRecord{
+			SHA256:      sha,
+			StorageKey:  rec.StorageKey,
+			ContentType: rec.ContentType,
+			SizeBytes:   rec.SizeBytes,
+			ExpiresAtMs: rec.ExpiresAtMs,
+			CreatedAtMs: rec.CreatedAtMs,
+		})
+	}
+	st.sendOK(req.ReqID, protocol.MediaUploadResult{
+		ObjectID:    rec.ObjectID,
+		SizeBytes:   rec.SizeBytes,
+		ExpiresAtMs: rec.ExpiresAtMs,
+	})
+}
+
+func (st *sessionState) handleMediaDownloadURL(req *protocol.RPCRequest) {
+	if !st.requireRegistered(req.ReqID) {
+		return
+	}
+	if st.srv.cfg.MediaStore == nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "media storage not configured")
+		return
+	}
+	var params protocol.MediaDownloadURLParams
+	if err := protocol.UnmarshalCBOR(req.Params, &params); err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
+		return
+	}
+	if !st.requireOwnedActiveLeaf(req.ReqID, params.ViewerLeaf) {
+		return
+	}
+	mem, err := st.srv.cfg.Store.GetMember(st.ctx, params.ChannelID, params.ViewerLeaf)
+	if err != nil || mem.State != store.MemberStateActive {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "not an active member")
+		return
+	}
+	rec, err := st.srv.cfg.Store.GetMediaObject(st.ctx, params.ObjectID)
+	if errors.Is(err, store.ErrNotFound) || rec.ChannelID != params.ChannelID {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "media not found")
+		return
+	}
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	nowMs := st.srv.cfg.Clock().UnixMilli()
+	var dlURL string
+	var expMs int64
+	if presigner, ok := st.srv.cfg.MediaStore.(media.Presigner); ok {
+		u, err := presigner.PresignGet(rec.StorageKey, media.DefaultPresignGetTTL)
+		if err != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+			return
+		}
+		dlURL = u
+		expMs = nowMs + media.DefaultPresignGetTTL.Milliseconds()
+	} else if st.httpOrigin != "" {
+		u, err := st.srv.buildMediaTicketURL(st.httpOrigin, mediaTicket{
+			Op:          "get",
+			StorageKey:  rec.StorageKey,
+			ContentType: rec.ContentType,
+			ExpiresAtMs: nowMs + MediaTicketTTL.Milliseconds(),
+		})
+		if err != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+			return
+		}
+		dlURL = u
+		expMs = nowMs + MediaTicketTTL.Milliseconds()
+	} else {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "direct download url unavailable")
+		return
+	}
+	st.sendOK(req.ReqID, protocol.MediaDownloadURLResult{
+		ObjectID:    rec.ObjectID,
+		URL:         dlURL,
+		ContentType: rec.ContentType,
+		SizeBytes:   rec.SizeBytes,
+		ExpiresAtMs: expMs,
 	})
 }
 

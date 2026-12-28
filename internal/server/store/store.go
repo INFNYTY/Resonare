@@ -3,13 +3,20 @@ package store
 import "context"
 
 type PolicyRecord struct {
-	Version               uint64
-	AllowDME2EE           bool
-	RequireBotDeclaration bool
-	AllowPublicCreate     bool
-	BufferRetentionSec    int64
-	SignedPolicyBytes     []byte
-	UpdatedAtMs           int64
+	Version                 uint64
+	AllowDME2EE             bool
+	RequireBotDeclaration   bool
+	AllowPublicCreate       bool
+	AllowPrivateCreate      bool
+	BufferRetentionSec      int64
+	MediaRetentionSec       int64
+	MaxLeavesPerRoot        int64
+	MaxChannelsPerRoot      int64
+	MaxPersonalPerLeaf      int64
+	MaxMediaBytes           int64
+	MaxChannelCreatePerHour int64
+	SignedPolicyBytes       []byte
+	UpdatedAtMs             int64
 }
 
 type InviteRecord struct {
@@ -104,6 +111,15 @@ type MediaObjectRecord struct {
 	CreatedAtMs int64
 }
 
+type MediaFingerprintRecord struct {
+	SHA256      [32]byte
+	StorageKey  string
+	ContentType string
+	SizeBytes   int64
+	ExpiresAtMs int64
+	CreatedAtMs int64
+}
+
 type AuditLogRecord struct {
 	AuditID     [16]byte
 	Action      string
@@ -142,6 +158,7 @@ type IdentityStore interface {
 	RegisterLeaf(ctx context.Context, leaf LeafRecord) error
 	GetLeaf(ctx context.Context, leafPub []byte) (LeafRecord, error)
 	RetireLeaf(ctx context.Context, leafPub []byte) error
+	CountActiveLeavesByRoot(ctx context.Context, rootPub []byte) (int64, error)
 	UpsertProfile(ctx context.Context, prof ProfileRecord) error
 	GetProfile(ctx context.Context, leafPub []byte) (ProfileRecord, error)
 }
@@ -161,6 +178,8 @@ type ChannelStore interface {
 	BanLeafWithShadowFreeze(ctx context.Context, channelID [16]byte, actorLeaf, targetLeaf []byte, nowMs int64) (BanResult, error)
 	IsRootBanned(ctx context.Context, channelID [16]byte, rootPub []byte) (bool, error)
 	SharesContextChannel(ctx context.Context, viewerRoot, targetLeaf []byte, contextChannelID [16]byte) (bool, error)
+	CountOwnedChannelsByRoot(ctx context.Context, rootPub []byte) (int64, error)
+	CountOwnedPersonalByLeaf(ctx context.Context, leafPub []byte) (int64, error)
 }
 
 type DMStore interface {
@@ -189,6 +208,11 @@ type MediaMetaStore interface {
 	PutMediaObject(ctx context.Context, obj MediaObjectRecord) error
 	GetMediaObject(ctx context.Context, objectID [16]byte) (MediaObjectRecord, error)
 	DeleteExpiredMediaObjects(ctx context.Context, nowMs int64) ([]MediaObjectRecord, error)
+	PutMediaFingerprint(ctx context.Context, fp MediaFingerprintRecord) error
+	GetMediaFingerprintBySHA256(ctx context.Context, sha [32]byte, nowMs int64) (MediaFingerprintRecord, error)
+	ExtendMediaFingerprintTTL(ctx context.Context, sha [32]byte, expiresAtMs int64) error
+	DeleteExpiredMediaFingerprints(ctx context.Context, nowMs int64) (int64, error)
+	CountActiveMediaByStorageKey(ctx context.Context, storageKey string, nowMs int64) (int64, error)
 }
 
 type AdminStore interface {

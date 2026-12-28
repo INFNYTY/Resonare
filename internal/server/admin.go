@@ -89,22 +89,36 @@ func (s *Server) registerAdminRoutes() {
 }
 
 type adminPolicyView struct {
-	Version               uint64 `json:"version"`
-	AllowDME2EE           bool   `json:"allowDME2EE"`
-	RequireBotDeclaration bool   `json:"requireBotDeclaration"`
-	AllowPublicCreate     bool   `json:"allowPublicCreate"`
-	BufferRetentionSec    int64  `json:"bufferRetentionSec"`
-	UpdatedAtMs           int64  `json:"updatedAtMs"`
+	Version                 uint64 `json:"version"`
+	AllowDME2EE             bool   `json:"allowDME2EE"`
+	RequireBotDeclaration   bool   `json:"requireBotDeclaration"`
+	AllowPublicCreate       bool   `json:"allowPublicCreate"`
+	AllowPrivateCreate      bool   `json:"allowPrivateCreate"`
+	BufferRetentionSec      int64  `json:"bufferRetentionSec"`
+	MediaRetentionSec       int64  `json:"mediaRetentionSec"`
+	MaxLeavesPerRoot        int64  `json:"maxLeavesPerRoot"`
+	MaxChannelsPerRoot      int64  `json:"maxChannelsPerRoot"`
+	MaxPersonalPerLeaf      int64  `json:"maxPersonalPerLeaf"`
+	MaxMediaBytes           int64  `json:"maxMediaBytes"`
+	MaxChannelCreatePerHour int64  `json:"maxChannelCreatePerHour"`
+	UpdatedAtMs             int64  `json:"updatedAtMs"`
 }
 
 func toAdminPolicyView(p store.PolicyRecord) adminPolicyView {
 	return adminPolicyView{
-		Version:               p.Version,
-		AllowDME2EE:           p.AllowDME2EE,
-		RequireBotDeclaration: p.RequireBotDeclaration,
-		AllowPublicCreate:     p.AllowPublicCreate,
-		BufferRetentionSec:    p.BufferRetentionSec,
-		UpdatedAtMs:           p.UpdatedAtMs,
+		Version:                 p.Version,
+		AllowDME2EE:             p.AllowDME2EE,
+		RequireBotDeclaration:   p.RequireBotDeclaration,
+		AllowPublicCreate:       p.AllowPublicCreate,
+		AllowPrivateCreate:      p.AllowPrivateCreate,
+		BufferRetentionSec:      p.BufferRetentionSec,
+		MediaRetentionSec:       p.MediaRetentionSec,
+		MaxLeavesPerRoot:        p.MaxLeavesPerRoot,
+		MaxChannelsPerRoot:      p.MaxChannelsPerRoot,
+		MaxPersonalPerLeaf:      p.MaxPersonalPerLeaf,
+		MaxMediaBytes:           p.MaxMediaBytes,
+		MaxChannelCreatePerHour: p.MaxChannelCreatePerHour,
+		UpdatedAtMs:             p.UpdatedAtMs,
 	}
 }
 
@@ -181,11 +195,23 @@ func (s *Server) handleAdminGetPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminPutPolicy(w http.ResponseWriter, r *http.Request) {
+	cur, err := s.cfg.Store.GetPolicy(r.Context())
+	if err != nil {
+		writeAdminErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	var req struct {
-		AllowDME2EE           bool  `json:"allowDME2EE"`
-		RequireBotDeclaration bool  `json:"requireBotDeclaration"`
-		AllowPublicCreate     bool  `json:"allowPublicCreate"`
-		BufferRetentionSec    int64 `json:"bufferRetentionSec"`
+		AllowDME2EE             bool  `json:"allowDME2EE"`
+		RequireBotDeclaration   bool  `json:"requireBotDeclaration"`
+		AllowPublicCreate       bool  `json:"allowPublicCreate"`
+		AllowPrivateCreate      *bool `json:"allowPrivateCreate"`
+		BufferRetentionSec      int64 `json:"bufferRetentionSec"`
+		MediaRetentionSec       int64 `json:"mediaRetentionSec"`
+		MaxLeavesPerRoot        *int64 `json:"maxLeavesPerRoot"`
+		MaxChannelsPerRoot      *int64 `json:"maxChannelsPerRoot"`
+		MaxPersonalPerLeaf      *int64 `json:"maxPersonalPerLeaf"`
+		MaxMediaBytes           *int64 `json:"maxMediaBytes"`
+		MaxChannelCreatePerHour *int64 `json:"maxChannelCreatePerHour"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAdminErr(w, http.StatusBadRequest, err.Error())
@@ -194,39 +220,94 @@ func (s *Server) handleAdminPutPolicy(w http.ResponseWriter, r *http.Request) {
 	if req.BufferRetentionSec <= 0 {
 		req.BufferRetentionSec = int64(s.cfg.BufferRetention.Seconds())
 	}
-	cur, err := s.cfg.Store.GetPolicy(r.Context())
-	if err != nil {
-		writeAdminErr(w, http.StatusInternalServerError, err.Error())
-		return
+	allowPrivate := cur.AllowPrivateCreate
+	if req.AllowPrivateCreate != nil {
+		allowPrivate = *req.AllowPrivateCreate
 	}
+	mediaRet := req.MediaRetentionSec
+	if mediaRet <= 0 {
+		if cur.MediaRetentionSec > 0 {
+			mediaRet = cur.MediaRetentionSec
+		} else {
+			mediaRet = int64(s.cfg.MediaRetention.Seconds())
+		}
+	}
+	maxLeaves := cur.MaxLeavesPerRoot
+	if req.MaxLeavesPerRoot != nil && *req.MaxLeavesPerRoot >= 0 {
+		maxLeaves = *req.MaxLeavesPerRoot
+	}
+	maxChannels := cur.MaxChannelsPerRoot
+	if req.MaxChannelsPerRoot != nil && *req.MaxChannelsPerRoot >= 0 {
+		maxChannels = *req.MaxChannelsPerRoot
+	}
+	maxPersonal := cur.MaxPersonalPerLeaf
+	if req.MaxPersonalPerLeaf != nil && *req.MaxPersonalPerLeaf >= 0 {
+		maxPersonal = *req.MaxPersonalPerLeaf
+	}
+	maxMedia := cur.MaxMediaBytes
+	if req.MaxMediaBytes != nil && *req.MaxMediaBytes > 0 {
+		maxMedia = *req.MaxMediaBytes
+	}
+	if maxMedia <= 0 {
+		maxMedia = DefaultMaxMediaBytes
+	}
+	if maxMedia > mediaMaxBytesCeiling() {
+		maxMedia = mediaMaxBytesCeiling()
+	}
+	chRate := cur.MaxChannelCreatePerHour
+	if req.MaxChannelCreatePerHour != nil && *req.MaxChannelCreatePerHour >= 0 {
+		chRate = *req.MaxChannelCreatePerHour
+	}
+
 	nextVersion := cur.Version + 1
 	nowMs := s.cfg.Clock().UnixMilli()
 	payload := protocol.ServerPolicyPayload{
-		Version:               nextVersion,
-		AllowDME2EE:           req.AllowDME2EE,
-		RequireBotDeclaration: req.RequireBotDeclaration,
-		AllowPublicCreate:     req.AllowPublicCreate,
-		BufferRetentionSec:    req.BufferRetentionSec,
-		UpdatedAtMs:           nowMs,
+		Version:                 nextVersion,
+		AllowDME2EE:             req.AllowDME2EE,
+		RequireBotDeclaration:   req.RequireBotDeclaration,
+		AllowPublicCreate:       req.AllowPublicCreate,
+		AllowPrivateCreate:      allowPrivate,
+		BufferRetentionSec:      req.BufferRetentionSec,
+		MediaRetentionSec:       mediaRet,
+		MaxLeavesPerRoot:        maxLeaves,
+		MaxChannelsPerRoot:      maxChannels,
+		MaxPersonalPerLeaf:      maxPersonal,
+		MaxMediaBytes:           maxMedia,
+		MaxChannelCreatePerHour: chRate,
+		UpdatedAtMs:             nowMs,
 	}
 	if err := s.UpdatePolicy(r.Context(), payload); err != nil {
 		writeAdminErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.appendAudit(r, "policy.update", "server_policy", map[string]any{
-		"version":               nextVersion,
-		"allowDME2EE":           req.AllowDME2EE,
-		"requireBotDeclaration": req.RequireBotDeclaration,
-		"allowPublicCreate":     req.AllowPublicCreate,
-		"bufferRetentionSec":    req.BufferRetentionSec,
+		"version":                 nextVersion,
+		"allowDME2EE":             payload.AllowDME2EE,
+		"requireBotDeclaration":   payload.RequireBotDeclaration,
+		"allowPublicCreate":       payload.AllowPublicCreate,
+		"allowPrivateCreate":      payload.AllowPrivateCreate,
+		"bufferRetentionSec":      payload.BufferRetentionSec,
+		"mediaRetentionSec":       payload.MediaRetentionSec,
+		"maxLeavesPerRoot":        payload.MaxLeavesPerRoot,
+		"maxChannelsPerRoot":      payload.MaxChannelsPerRoot,
+		"maxPersonalPerLeaf":      payload.MaxPersonalPerLeaf,
+		"maxMediaBytes":           payload.MaxMediaBytes,
+		"maxChannelCreatePerHour": payload.MaxChannelCreatePerHour,
 	})
 	writeAdminJSON(w, http.StatusOK, adminPolicyView{
-		Version:               payload.Version,
-		AllowDME2EE:           payload.AllowDME2EE,
-		RequireBotDeclaration: payload.RequireBotDeclaration,
-		AllowPublicCreate:     payload.AllowPublicCreate,
-		BufferRetentionSec:    payload.BufferRetentionSec,
-		UpdatedAtMs:           payload.UpdatedAtMs,
+		Version:                 payload.Version,
+		AllowDME2EE:             payload.AllowDME2EE,
+		RequireBotDeclaration:   payload.RequireBotDeclaration,
+		AllowPublicCreate:       payload.AllowPublicCreate,
+		AllowPrivateCreate:      payload.AllowPrivateCreate,
+		BufferRetentionSec:      payload.BufferRetentionSec,
+		MediaRetentionSec:       payload.MediaRetentionSec,
+		MaxLeavesPerRoot:        payload.MaxLeavesPerRoot,
+		MaxChannelsPerRoot:      payload.MaxChannelsPerRoot,
+		MaxPersonalPerLeaf:      payload.MaxPersonalPerLeaf,
+		MaxMediaBytes:           payload.MaxMediaBytes,
+		MaxChannelCreatePerHour: payload.MaxChannelCreatePerHour,
+		UpdatedAtMs:             payload.UpdatedAtMs,
 	})
 }
 

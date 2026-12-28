@@ -227,6 +227,17 @@ func (s *localStore) migrate(ctx context.Context) error {
 			pub_key BLOB NOT NULL,
 			sealed_priv BLOB NOT NULL
 		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS stickers (
+			sha256 TEXT PRIMARY KEY,
+			content_type TEXT NOT NULL,
+			width INTEGER NOT NULL DEFAULT 0,
+			height INTEGER NOT NULL DEFAULT 0,
+			alt TEXT NOT NULL DEFAULT '',
+			favorite INTEGER NOT NULL DEFAULT 0,
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			last_used_ms INTEGER NOT NULL,
+			created_ms INTEGER NOT NULL
+		) STRICT`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {

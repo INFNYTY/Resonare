@@ -117,8 +117,9 @@ type MessageView struct {
 	Encrypted     bool      `json:"encrypted,omitempty"`
 	ReplyTo       string    `json:"replyTo,omitempty"`
 	Mentions      []string  `json:"mentions,omitempty"`
-	AttachmentIDs []string  `json:"attachmentIds,omitempty"`
-	Card          *CardView `json:"card,omitempty"`
+	AttachmentIDs []string     `json:"attachmentIds,omitempty"`
+	Sticker       *StickerView `json:"sticker,omitempty"`
+	Card          *CardView    `json:"card,omitempty"`
 }
 
 type Service struct {
@@ -1072,6 +1073,20 @@ func toMessageView(r MessageRow) MessageView {
 			}
 			for _, att := range payload.AttachmentIDs {
 				view.AttachmentIDs = append(view.AttachmentIDs, hex.EncodeToString(att[:]))
+			}
+			if payload.Sticker != nil && len(payload.Sticker.SHA256) == 32 {
+				var oidHex string
+				if payload.Sticker.ObjectID != ([16]byte{}) {
+					oidHex = hex.EncodeToString(payload.Sticker.ObjectID[:])
+				}
+				view.Sticker = &StickerView{
+					SHA256:      hex.EncodeToString(payload.Sticker.SHA256),
+					ObjectID:    oidHex,
+					ContentType: payload.Sticker.ContentType,
+					Width:       payload.Sticker.Width,
+					Height:      payload.Sticker.Height,
+					Alt:         payload.Sticker.Alt,
+				}
 			}
 		}
 	case protocol.SignKindCardMessage:
