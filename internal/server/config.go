@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/INFNYTY/resonare/internal/server/hooks"
+	"github.com/INFNYTY/resonare/internal/server/media"
 	"github.com/INFNYTY/resonare/internal/server/store"
 	"github.com/INFNYTY/resonare/pkg/crypto"
 )
@@ -15,10 +16,13 @@ type Config struct {
 	MasterKey               []byte
 	DisableAtRestEncryption bool
 	Store                   store.Store
+	MediaStore              media.BlobStore
 	Hooks                   hooks.Hooks
 	Clock                   func() time.Time
 	ChallengeTTL            time.Duration
 	BufferRetention         time.Duration
+	MediaRetention          time.Duration
+	PendingDMTTL            time.Duration
 	SweepInterval           time.Duration
 	SendQueueSize           int
 	WriteTimeout            time.Duration
@@ -46,6 +50,12 @@ func (c *Config) ValidateAndNormalize() error {
 	}
 	if c.BufferRetention <= 0 {
 		c.BufferRetention = DefaultBufferRetention
+	}
+	if c.MediaRetention <= 0 {
+		c.MediaRetention = DefaultMediaRetention
+	}
+	if c.PendingDMTTL <= 0 {
+		c.PendingDMTTL = DefaultPendingDMTTL
 	}
 	if c.SweepInterval <= 0 {
 		c.SweepInterval = DefaultSweepInterval

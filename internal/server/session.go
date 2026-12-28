@@ -105,7 +105,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		if st.conn != nil {
-			s.hub.Unregister(st.conn)
+			stillOnline, rootPub := s.hub.Unregister(st.conn)
+			if !stillOnline && len(rootPub) > 0 {
+				s.presence.Remove(rootPub)
+			}
 		}
 		st.close()
 	}()
@@ -213,10 +216,44 @@ func (st *sessionState) handleRequest(req *protocol.RPCRequest) {
 		st.handleChannelJoin(req)
 	case protocol.MethodChannelLeave:
 		st.handleChannelLeave(req)
+	case protocol.MethodChannelSetRole:
+		st.handleChannelSetRole(req)
+	case protocol.MethodChannelBan:
+		st.handleChannelBan(req)
 	case protocol.MethodMessageSend:
 		st.handleMessageSend(req)
+	case protocol.MethodMessageRetract:
+		st.handleMessageRetract(req)
 	case protocol.MethodChannelSync:
 		st.handleChannelSync(req)
+	case protocol.MethodDMRequest:
+		st.handleDMRequest(req)
+	case protocol.MethodDMAccept:
+		st.handleDMAccept(req)
+	case protocol.MethodDMReject:
+		st.handleDMReject(req)
+	case protocol.MethodDMDestroy:
+		st.handleDMDestroy(req)
+	case protocol.MethodBlockAdd:
+		st.handleBlockAdd(req)
+	case protocol.MethodBlockRemove:
+		st.handleBlockRemove(req)
+	case protocol.MethodPresenceSet:
+		st.handlePresenceSet(req)
+	case protocol.MethodPresenceQuery:
+		st.handlePresenceQuery(req)
+	case protocol.MethodMediaUpload:
+		st.handleMediaUpload(req)
+	case protocol.MethodMediaDownload:
+		st.handleMediaDownload(req)
+	case protocol.MethodSyncBridgeRegister:
+		st.handleSyncBridgeRegister(req)
+	case protocol.MethodSyncBridgeOpen:
+		st.handleSyncBridgeOpen(req)
+	case protocol.MethodSyncBridgeRelay:
+		st.handleSyncBridgeRelay(req)
+	case protocol.MethodSyncBridgeClose:
+		st.handleSyncBridgeClose(req)
 	default:
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "unknown method")
 	}
@@ -525,7 +562,7 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
 		return
 	}
-	if params.Kind != protocol.ChannelKindPublic && params.Kind != protocol.ChannelKindPrivate {
+	if params.Kind != protocol.ChannelKindPublic && params.Kind != protocol.ChannelKindPrivate && params.Kind != protocol.ChannelKindPersonal {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "unsupported channel kind")
 		return
 	}
@@ -731,6 +768,36 @@ func (st *sessionState) handleMessageSend(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
 		return
 	}
+	ch, err := st.srv.cfg.Store.GetChannelByID(st.ctx, params.ChannelID)
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "channel not found")
+		return
+	}
+	if ch.Kind == protocol.ChannelKindPersonal && mem.Role != protocol.MemberRoleOwner {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "only owner can post to personal feed")
+		return
+	}
+	if ch.Kind == protocol.ChannelKindDM {
+		dm, err := st.srv.cfg.Store.GetDMSession(st.ctx, params.ChannelID)
+		if err != nil || dm.State == protocol.DMStateDestroyed || dm.State == protocol.DMStateRejected || dm.State == protocol.DMStateExpired {
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "dm session not active")
+			return
+		}
+		if dm.SilentRejected && !bytes.Equal(st.rootPub, dm.InitiatorRoot) {
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "dm session not active")
+			return
+		}
+	}
+	if params.Object.Kind == protocol.SignKindEncryptedDM {
+		if ch.Kind != protocol.ChannelKindDM {
+			st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "encrypted_dm only allowed in dm channel")
+			return
+		}
+		if pol, err := st.srv.currentPolicy(st.ctx); err == nil && !pol.AllowDME2EE {
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "dm e2ee disabled by server policy")
+			return
+		}
+	}
 	if err := st.srv.cfg.Hooks.RunBeforePublish(st.ctx, hooks.PublishContext{
 		ChannelID:  params.ChannelID,
 		RootPub:    st.rootPub,
@@ -744,7 +811,8 @@ func (st *sessionState) handleMessageSend(req *protocol.RPCRequest) {
 
 	nowMs := st.srv.cfg.Clock().UnixMilli()
 	expiresAtMs := nowMs + st.srv.cfg.BufferRetention.Milliseconds()
-	deltaRec, err := st.srv.cfg.Store.AppendDelta(st.ctx, params.ChannelID, params.TargetLeaf, nowMs, expiresAtMs, func(seq uint64) ([]byte, error) {
+	msgID := extractMessageID(params.Object)
+	deltaRec, err := st.srv.cfg.Store.AppendDelta(st.ctx, params.ChannelID, params.TargetLeaf, msgID, senderLeaf, nowMs, expiresAtMs, func(seq uint64) ([]byte, error) {
 		return st.srv.sealDelta(params.ChannelID, seq, params.Object)
 	})
 	if err != nil {
@@ -760,6 +828,16 @@ func (st *sessionState) handleMessageSend(req *protocol.RPCRequest) {
 		Object:       params.Object,
 	}
 	st.srv.cfg.Hooks.RunAfterDelta(st.ctx, deltaFrame)
+
+	if ch.Kind == protocol.ChannelKindDM {
+		if dm, err := st.srv.cfg.Store.GetDMSession(st.ctx, params.ChannelID); err == nil && dm.State == protocol.DMStatePending {
+			st.sendOK(req.ReqID, map[string]any{
+				"channel_seq":    deltaRec.ChannelSeq,
+				"server_time_ms": deltaRec.ServerTimeMs,
+			})
+			return
+		}
+	}
 
 	rawDelta, err := protocol.MarshalCBOR(protocol.WireFrame{
 		Kind:  protocol.FrameKindDelta,

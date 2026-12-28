@@ -28,11 +28,13 @@ type Hub struct {
 	mu     sync.RWMutex
 	nextID atomic.Uint64
 	byRoot map[string]map[uint64]*clientConn
+	byID   map[uint64]*clientConn
 }
 
 func NewHub() *Hub {
 	return &Hub{
 		byRoot: make(map[string]map[uint64]*clientConn),
+		byID:   make(map[uint64]*clientConn),
 	}
 }
 
@@ -53,13 +55,14 @@ func (h *Hub) Register(rootPub []byte, queueSize int, closeFn func()) *clientCon
 		h.byRoot[key] = group
 	}
 	group[id] = conn
+	h.byID[id] = conn
 	h.mu.Unlock()
 	return conn
 }
 
-func (h *Hub) Unregister(conn *clientConn) {
+func (h *Hub) Unregister(conn *clientConn) (bool, []byte) {
 	if conn == nil {
-		return
+		return false, nil
 	}
 	h.mu.Lock()
 	group := h.byRoot[conn.rootKey]
@@ -69,7 +72,28 @@ func (h *Hub) Unregister(conn *clientConn) {
 			delete(h.byRoot, conn.rootKey)
 		}
 	}
+	delete(h.byID, conn.id)
+	stillOnline := len(h.byRoot[conn.rootKey]) > 0
 	h.mu.Unlock()
+	return stillOnline, conn.rootPub
+}
+
+func (h *Hub) IsRootOnline(rootPub []byte) bool {
+	h.mu.RLock()
+	online := len(h.byRoot[hex.EncodeToString(rootPub)]) > 0
+	h.mu.RUnlock()
+	return online
+}
+
+func (h *Hub) SendToConn(connID uint64, raw []byte) bool {
+	h.mu.RLock()
+	conn := h.byID[connID]
+	h.mu.RUnlock()
+	if conn == nil {
+		return false
+	}
+	conn.enqueue(raw)
+	return true
 }
 
 func (h *Hub) FanoutRoots(roots [][]byte, excludeConnID uint64, raw []byte) {

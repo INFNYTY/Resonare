@@ -4,17 +4,29 @@ import (
 	"context"
 	"time"
 
+	"github.com/INFNYTY/resonare/internal/server/media"
 	"github.com/INFNYTY/resonare/internal/server/store"
+	"github.com/INFNYTY/resonare/pkg/protocol"
 )
 
 type Sweeper struct {
-	store    store.Store
-	clock    func() time.Time
-	interval time.Duration
+	store     store.Store
+	media     media.BlobStore
+	hub       *Hub
+	bridge    *SyncBridgeHub
+	clock     func() time.Time
+	interval  time.Duration
 }
 
-func NewSweeper(s store.Store, clock func() time.Time, interval time.Duration) *Sweeper {
-	return &Sweeper{store: s, clock: clock, interval: interval}
+func NewSweeper(s store.Store, m media.BlobStore, h *Hub, b *SyncBridgeHub, clock func() time.Time, interval time.Duration) *Sweeper {
+	return &Sweeper{
+		store:    s,
+		media:    m,
+		hub:      h,
+		bridge:   b,
+		clock:    clock,
+		interval: interval,
+	}
 }
 
 func (sw *Sweeper) SweepOnce(ctx context.Context) (int64, int64, error) {
@@ -26,6 +38,32 @@ func (sw *Sweeper) SweepOnce(ctx context.Context) (int64, int64, error) {
 	invites, err := sw.store.DeleteExpiredInvites(ctx, nowMs)
 	if err != nil {
 		return deltas, 0, err
+	}
+	expiredMedia, err := sw.store.DeleteExpiredMediaObjects(ctx, nowMs)
+	if err == nil && sw.media != nil {
+		for _, obj := range expiredMedia {
+			_ = sw.media.Delete(ctx, obj.StorageKey)
+		}
+	}
+	expiredDMs, err := sw.store.SweepExpiredDMSessions(ctx, nowMs)
+	if err == nil && sw.hub != nil {
+		for _, dm := range expiredDMs {
+			raw, encErr := encodeEventFrame(protocol.EventDMState, protocol.DMStateEvent{
+				ChannelID: dm.ChannelID,
+				State:     protocol.DMStateExpired,
+			})
+			if encErr != nil {
+				continue
+			}
+			roots := [][]byte{dm.InitiatorRoot}
+			if !dm.SilentRejected {
+				roots = append(roots, dm.TargetRoot)
+			}
+			sw.hub.FanoutRoots(roots, 0, raw)
+		}
+	}
+	if sw.bridge != nil {
+		sw.bridge.PurgeExpired(nowMs)
 	}
 	return deltas, invites, nil
 }

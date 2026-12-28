@@ -16,13 +16,15 @@ import (
 )
 
 type Server struct {
-	cfg     Config
-	pub     ed25519.PublicKey
-	hub     *Hub
-	sweeper *Sweeper
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	mux     *http.ServeMux
+	cfg      Config
+	pub      ed25519.PublicKey
+	hub      *Hub
+	presence *PresenceHub
+	bridge   *SyncBridgeHub
+	sweeper  *Sweeper
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	mux      *http.ServeMux
 }
 
 func New(cfg Config) (*Server, error) {
@@ -30,12 +32,17 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	pub := cfg.ServerPrivKey.Public().(ed25519.PublicKey)
+	hub := NewHub()
+	presence := NewPresenceHub()
+	bridge := NewSyncBridgeHub()
 	s := &Server{
-		cfg:     cfg,
-		pub:     pub,
-		hub:     NewHub(),
-		sweeper: NewSweeper(cfg.Store, cfg.Clock, cfg.SweepInterval),
-		mux:     http.NewServeMux(),
+		cfg:      cfg,
+		pub:      pub,
+		hub:      hub,
+		presence: presence,
+		bridge:   bridge,
+		sweeper:  NewSweeper(cfg.Store, cfg.MediaStore, hub, bridge, cfg.Clock, cfg.SweepInterval),
+		mux:      http.NewServeMux(),
 	}
 	s.mux.HandleFunc("GET "+PathHealthz, s.handleHealthz)
 	s.mux.HandleFunc("GET "+PathWS, s.handleWS)
@@ -196,6 +203,10 @@ func (s *Server) openDelta(channelID [16]byte, seq uint64, sealed []byte) (*prot
 		return nil, err
 	}
 	return &obj, nil
+}
+
+func (s *Server) currentPolicy(ctx context.Context) (store.PolicyRecord, error) {
+	return s.cfg.Store.GetPolicy(ctx)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

@@ -10,6 +10,9 @@ const (
 	DefaultHostServer        = "localhost"
 	DefaultChallengeTTL      = 60 * time.Second
 	DefaultBufferRetention   = 7 * 24 * time.Hour
+	DefaultMediaRetention    = 24 * time.Hour
+	DefaultPendingDMTTL      = 72 * time.Hour
+	DefaultSyncOfferTTL      = 15 * time.Minute
 	DefaultSweepInterval     = time.Minute
 	DefaultSendQueueSize     = 256
 	DefaultWriteTimeout      = 10 * time.Second
@@ -19,8 +22,9 @@ const (
 	PathWS      = "/ws"
 	PathHealthz = "/healthz"
 
-	ChallengeNonceBytes = 32
-	JoinTokenBytes      = 16
+	ChallengeNonceBytes     = 32
+	JoinTokenBytes          = 16
+	MaxSyncBridgeChunkBytes = 512 * 1024
 )
 
 var (
