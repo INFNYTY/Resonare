@@ -72,14 +72,16 @@ type MessageView struct {
 	TargetLeaf   string `json:"targetLeaf,omitempty"`
 	Kind         string `json:"kind"`
 	Text         string `json:"text"`
+	Retracted    bool   `json:"retracted,omitempty"`
 }
 
 type Service struct {
-	cfg   Config
-	store *localStore
-	vault *Vault
-	bus   *EventBus
-	clock func() time.Time
+	cfg     Config
+	store   *localStore
+	vault   *Vault
+	bus     *EventBus
+	bridges *bridgeManager
+	clock   func() time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -174,14 +176,15 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	return &Service{
-		cfg:    cfg,
-		store:  st,
-		vault:  vault,
-		bus:    NewEventBus(DefaultEventBuffer),
-		clock:  cfg.Clock,
-		ctx:    runCtx,
-		cancel: cancel,
-		conns:  make(map[string]*ServerConn),
+		cfg:     cfg,
+		store:   st,
+		vault:   vault,
+		bus:     NewEventBus(DefaultEventBuffer),
+		bridges: newBridgeManager(),
+		clock:   cfg.Clock,
+		ctx:     runCtx,
+		cancel:  cancel,
+		conns:   make(map[string]*ServerConn),
 	}, nil
 }
 
@@ -446,6 +449,9 @@ func (s *Service) buildConn(serverID, wsURL string, serverPub ed25519.PublicKey,
 		onDelta: func(frame protocol.DeltaFrame) {
 			s.handleIncomingDelta(serverID, frame)
 		},
+		onEvent: func(ev protocol.ServerEvent) {
+			s.handleIncomingEvent(serverID, ev)
+		},
 		onState: func(connected bool, pub []byte) {
 			evType := EventDisconnected
 			if connected {
@@ -480,7 +486,51 @@ func (s *Service) getConn(serverID string) (*ServerConn, error) {
 	return c, nil
 }
 
+func (s *Service) handleIncomingEvent(serverID string, ev protocol.ServerEvent) {
+	nowMs := s.clock().UnixMilli()
+	switch ev.Event {
+	case protocol.EventSyncBridgeOpened:
+		var data protocol.SyncBridgeOpenedEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			go s.handleBridgeOpened(serverID, data)
+		}
+	case protocol.EventSyncBridgeData:
+		var data protocol.SyncBridgeDataEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			s.handleBridgeData(serverID, data)
+		}
+	case protocol.EventDMRequest:
+		var data protocol.DMRequestEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			s.bus.Publish(Event{Type: EventDMRequest, TimeMs: nowMs, Data: data})
+		}
+	case protocol.EventDMState:
+		var data protocol.DMStateEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			if data.State == protocol.DMStateDestroyed {
+				_ = s.store.clearDMKeySecret(context.Background(), serverID, data.ChannelID, protocol.DMStateDestroyed)
+			}
+			s.bus.Publish(Event{Type: EventDMState, TimeMs: nowMs, Data: data})
+		}
+	case protocol.EventChannelBanned:
+		var data protocol.ChannelBannedEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			s.bus.Publish(Event{Type: EventChannelBan, TimeMs: nowMs, Data: data})
+		}
+	case protocol.EventAdminAlert:
+		var data protocol.AdminAlertEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			s.bus.Publish(Event{Type: EventAdminAlert, TimeMs: nowMs, Data: data})
+		}
+	}
+}
+
 func (s *Service) handleIncomingDelta(serverID string, frame protocol.DeltaFrame) {
+	if frame.Object != nil {
+		if muted, err := s.store.isLeafMuted(context.Background(), frame.Object.Signer); err == nil && muted {
+			return
+		}
+	}
 	row, inserted, err := s.persistDelta(context.Background(), serverID, frame)
 	if err != nil || !inserted {
 		return
@@ -503,11 +553,43 @@ func (s *Service) persistDelta(ctx context.Context, serverID string, frame proto
 
 	var msgID [16]byte
 	var text string
-	if frame.Object.Kind == protocol.SignKindChannelMessage {
+	switch frame.Object.Kind {
+	case protocol.SignKindChannelMessage:
 		var payload protocol.ChannelMessagePayload
 		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err == nil {
 			msgID = payload.MessageID
 			text = payload.Text
+		}
+	case protocol.SignKindCardMessage:
+		var payload protocol.CardMessagePayload
+		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err == nil {
+			msgID = payload.MessageID
+			text = payload.FallbackText
+		}
+	case protocol.SignKindEncryptedDM:
+		id, plain, err := s.decryptDMObject(ctx, serverID, frame.ChannelID, frame.Object)
+		if err == nil {
+			msgID = id
+			text = plain
+		} else {
+			var payload protocol.EncryptedDMPayload
+			if protocol.UnmarshalCBOR(frame.Object.Payload, &payload) == nil {
+				msgID = payload.MessageID
+			}
+		}
+	case protocol.SignKindRetractNotice:
+		var payload protocol.RetractNoticePayload
+		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err == nil {
+			msgID = payload.NoticeID
+			_ = s.store.markMessageRetracted(ctx, serverID, frame.ChannelID, payload.TargetMessageID)
+			s.bus.Publish(Event{
+				Type:   EventRetracted,
+				TimeMs: s.clock().UnixMilli(),
+				Data: map[string]string{
+					"channelId":       hex.EncodeToString(frame.ChannelID[:]),
+					"targetMessageId": hex.EncodeToString(payload.TargetMessageID[:]),
+				},
+			})
 		}
 	}
 	row := MessageRow{
@@ -816,6 +898,7 @@ func toMessageView(r MessageRow) MessageView {
 		TargetLeaf:   target,
 		Kind:         r.Kind,
 		Text:         r.Text,
+		Retracted:    r.Retracted,
 	}
 }
 

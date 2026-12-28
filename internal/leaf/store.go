@@ -59,6 +59,26 @@ type MessageRow struct {
 	Kind         string
 	Text         string
 	RawSigned    []byte
+	Retracted    bool
+}
+
+type DMKeyRow struct {
+	ServerID     string
+	ChannelID    [16]byte
+	SealedKey    []byte
+	PeerLeaf     []byte
+	PeerAgreePub []byte
+	State        string
+}
+
+type ContactRow struct {
+	LeafPub       []byte
+	ServerPub     []byte
+	DisplayName   string
+	CosignedBytes []byte
+	ProfileBytes  []byte
+	Note          string
+	CreatedMs     int64
 }
 
 type localStore struct {
@@ -145,9 +165,32 @@ func (s *localStore) migrate(ctx context.Context) error {
 			kind TEXT NOT NULL,
 			text TEXT NOT NULL,
 			raw_signed BLOB NOT NULL,
+			retracted INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (server_id, channel_id, message_id)
 		) STRICT`,
 		`CREATE INDEX IF NOT EXISTS idx_leaf_messages_seq ON messages(server_id, channel_id, channel_seq)`,
+		`CREATE TABLE IF NOT EXISTS dm_keys (
+			server_id TEXT NOT NULL,
+			channel_id BLOB NOT NULL,
+			sealed_key BLOB,
+			peer_leaf BLOB NOT NULL,
+			peer_agree_pub BLOB,
+			state TEXT NOT NULL,
+			PRIMARY KEY (server_id, channel_id)
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS contacts (
+			leaf_pub BLOB PRIMARY KEY,
+			server_pub BLOB NOT NULL,
+			display_name TEXT NOT NULL,
+			cosigned_bytes BLOB NOT NULL,
+			profile_bytes BLOB,
+			note TEXT NOT NULL,
+			created_ms INTEGER NOT NULL
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS leaf_mutes (
+			leaf_pub BLOB PRIMARY KEY,
+			created_ms INTEGER NOT NULL
+		) STRICT`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -417,7 +460,7 @@ func (s *localStore) insertMessageDedup(ctx context.Context, m MessageRow) (bool
 func (s *localStore) listMessages(ctx context.Context, serverID string, channelID [16]byte) ([]MessageRow, error) {
 	rows, err := s.db.QueryContext(
 		ctx,
-		`SELECT server_id, channel_id, message_id, channel_seq, server_time_ms, sender_leaf, target_leaf, kind, text, raw_signed
+		`SELECT server_id, channel_id, message_id, channel_seq, server_time_ms, sender_leaf, target_leaf, kind, text, raw_signed, retracted
 		 FROM messages WHERE server_id = ? AND channel_id = ? ORDER BY channel_seq ASC`,
 		serverID, channelID[:],
 	)
@@ -429,14 +472,129 @@ func (s *localStore) listMessages(ctx context.Context, serverID string, channelI
 	for rows.Next() {
 		var m MessageRow
 		var chRaw, msgRaw []byte
-		var seq int64
-		if err := rows.Scan(&m.ServerID, &chRaw, &msgRaw, &seq, &m.ServerTimeMs, &m.SenderLeaf, &m.TargetLeaf, &m.Kind, &m.Text, &m.RawSigned); err != nil {
+		var seq, retracted int64
+		if err := rows.Scan(&m.ServerID, &chRaw, &msgRaw, &seq, &m.ServerTimeMs, &m.SenderLeaf, &m.TargetLeaf, &m.Kind, &m.Text, &m.RawSigned, &retracted); err != nil {
 			return nil, err
 		}
 		copy(m.ChannelID[:], chRaw)
 		copy(m.MessageID[:], msgRaw)
 		m.ChannelSeq = uint64(seq)
+		m.Retracted = retracted != 0
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func (s *localStore) markMessageRetracted(ctx context.Context, serverID string, channelID, messageID [16]byte) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`UPDATE messages SET retracted = 1, text = '' WHERE server_id = ? AND channel_id = ? AND message_id = ?`,
+		serverID, channelID[:], messageID[:],
+	)
+	return err
+}
+
+func (s *localStore) upsertDMKey(ctx context.Context, row DMKeyRow) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO dm_keys (server_id, channel_id, sealed_key, peer_leaf, peer_agree_pub, state)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (server_id, channel_id) DO UPDATE SET
+		   sealed_key = COALESCE(EXCLUDED.sealed_key, dm_keys.sealed_key),
+		   peer_leaf = EXCLUDED.peer_leaf,
+		   peer_agree_pub = COALESCE(EXCLUDED.peer_agree_pub, dm_keys.peer_agree_pub),
+		   state = EXCLUDED.state`,
+		row.ServerID, row.ChannelID[:], row.SealedKey, row.PeerLeaf, row.PeerAgreePub, row.State,
+	)
+	return err
+}
+
+func (s *localStore) getDMKey(ctx context.Context, serverID string, channelID [16]byte) (DMKeyRow, error) {
+	var row DMKeyRow
+	var rawCh []byte
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT server_id, channel_id, sealed_key, peer_leaf, peer_agree_pub, state
+		 FROM dm_keys WHERE server_id = ? AND channel_id = ?`,
+		serverID, channelID[:],
+	).Scan(&row.ServerID, &rawCh, &row.SealedKey, &row.PeerLeaf, &row.PeerAgreePub, &row.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, ErrNotFound
+	}
+	copy(row.ChannelID[:], rawCh)
+	return row, err
+}
+
+func (s *localStore) clearDMKeySecret(ctx context.Context, serverID string, channelID [16]byte, state string) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`UPDATE dm_keys SET sealed_key = NULL, state = ? WHERE server_id = ? AND channel_id = ?`,
+		state, serverID, channelID[:],
+	)
+	return err
+}
+
+func (s *localStore) upsertContact(ctx context.Context, c ContactRow) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO contacts (leaf_pub, server_pub, display_name, cosigned_bytes, profile_bytes, note, created_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (leaf_pub) DO UPDATE SET
+		   display_name = EXCLUDED.display_name,
+		   cosigned_bytes = EXCLUDED.cosigned_bytes,
+		   profile_bytes = EXCLUDED.profile_bytes,
+		   note = EXCLUDED.note`,
+		c.LeafPub, c.ServerPub, c.DisplayName, c.CosignedBytes, c.ProfileBytes, c.Note, c.CreatedMs,
+	)
+	return err
+}
+
+func (s *localStore) getContact(ctx context.Context, leafPub []byte) (ContactRow, error) {
+	var c ContactRow
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT leaf_pub, server_pub, display_name, cosigned_bytes, profile_bytes, note, created_ms
+		 FROM contacts WHERE leaf_pub = ?`,
+		leafPub,
+	).Scan(&c.LeafPub, &c.ServerPub, &c.DisplayName, &c.CosignedBytes, &c.ProfileBytes, &c.Note, &c.CreatedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+func (s *localStore) listContacts(ctx context.Context) ([]ContactRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT leaf_pub, server_pub, display_name, cosigned_bytes, profile_bytes, note, created_ms FROM contacts ORDER BY created_ms ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ContactRow
+	for rows.Next() {
+		var c ContactRow
+		if err := rows.Scan(&c.LeafPub, &c.ServerPub, &c.DisplayName, &c.CosignedBytes, &c.ProfileBytes, &c.Note, &c.CreatedMs); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *localStore) addLeafMute(ctx context.Context, leafPub []byte, nowMs int64) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO leaf_mutes (leaf_pub, created_ms) VALUES (?, ?)`, leafPub, nowMs)
+	return err
+}
+
+func (s *localStore) removeLeafMute(ctx context.Context, leafPub []byte) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM leaf_mutes WHERE leaf_pub = ?`, leafPub)
+	return err
+}
+
+func (s *localStore) isLeafMuted(ctx context.Context, leafPub []byte) (bool, error) {
+	var exists int64
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM leaf_mutes WHERE leaf_pub = ?`, leafPub).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }

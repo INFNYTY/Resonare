@@ -25,6 +25,7 @@ type ServerConn struct {
 	reconnectBase time.Duration
 	reconnectMax  time.Duration
 	onDelta       func(protocol.DeltaFrame)
+	onEvent       func(protocol.ServerEvent)
 	onState       func(connected bool, serverPub []byte)
 
 	ctx    context.Context
@@ -53,6 +54,7 @@ type connOptions struct {
 	reconnectBase time.Duration
 	reconnectMax  time.Duration
 	onDelta       func(protocol.DeltaFrame)
+	onEvent       func(protocol.ServerEvent)
 	onState       func(connected bool, serverPub []byte)
 }
 
@@ -69,6 +71,7 @@ func newServerConn(parent context.Context, opts connOptions) *ServerConn {
 		reconnectBase: opts.reconnectBase,
 		reconnectMax:  opts.reconnectMax,
 		onDelta:       opts.onDelta,
+		onEvent:       opts.onEvent,
 		onState:       opts.onState,
 		ctx:           ctx,
 		cancel:        cancel,
@@ -258,6 +261,10 @@ func (c *ServerConn) readerLoop(ctx context.Context, ws *websocket.Conn, cancel 
 			if frame.Delta != nil && c.onDelta != nil {
 				c.onDelta(*frame.Delta)
 			}
+		case protocol.FrameKindEvent:
+			if frame.Event != nil && c.onEvent != nil {
+				c.onEvent(*frame.Event)
+			}
 		}
 	}
 }
@@ -355,6 +362,15 @@ func (c *ServerConn) IsConnected() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.connected
+}
+
+func (c *ServerConn) Policy() (protocol.ServerPolicyPayload, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.policy == nil {
+		return protocol.ServerPolicyPayload{}, false
+	}
+	return *c.policy, true
 }
 
 func (c *ServerConn) Close() {

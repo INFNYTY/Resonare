@@ -888,6 +888,17 @@ func (st *sessionState) handleChannelSync(req *protocol.RPCRequest) {
 	if !st.requireOwnedActiveLeaf(req.ReqID, params.LeafPub) {
 		return
 	}
+	ch, err := st.srv.cfg.Store.GetChannelByID(st.ctx, params.ChannelID)
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "channel not found")
+		return
+	}
+	if ch.Kind == protocol.ChannelKindDM {
+		if dm, err := st.srv.cfg.Store.GetDMSession(st.ctx, params.ChannelID); err == nil && dm.State != protocol.DMStateActive && dm.State != protocol.DMStateDestroyed {
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "dm session not active")
+			return
+		}
+	}
 	atSeq, members, deltas, err := st.srv.cfg.Store.ReadSyncSnapshot(st.ctx, params.ChannelID, params.LeafPub, params.SinceSeq)
 	if errors.Is(err, store.ErrNotFound) {
 		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "not an active channel member")
