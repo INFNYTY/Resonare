@@ -8,7 +8,14 @@ export interface AdminPolicy {
   allowDME2EE: boolean;
   requireBotDeclaration: boolean;
   allowPublicCreate: boolean;
+  allowPrivateCreate: boolean;
   bufferRetentionSec: number;
+  mediaRetentionSec: number;
+  maxLeavesPerRoot: number;
+  maxChannelsPerRoot: number;
+  maxPersonalPerLeaf: number;
+  maxMediaBytes: number;
+  maxChannelCreatePerHour: number;
   updatedAtMs: number;
 }
 

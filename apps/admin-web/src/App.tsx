@@ -305,7 +305,14 @@ function PolicyTab({ policy, t }: { policy: AdminPolicy; t: AdminTranslator }) {
   const [allowDME2EE, setAllowDME2EE] = useState(policy.allowDME2EE);
   const [requireBot, setRequireBot] = useState(policy.requireBotDeclaration);
   const [allowPublic, setAllowPublic] = useState(policy.allowPublicCreate);
+  const [allowPrivate, setAllowPrivate] = useState(policy.allowPrivateCreate);
   const [retentionSec, setRetentionSec] = useState(policy.bufferRetentionSec);
+  const [mediaRetentionSec, setMediaRetentionSec] = useState(policy.mediaRetentionSec || 86400);
+  const [maxLeaves, setMaxLeaves] = useState(policy.maxLeavesPerRoot);
+  const [maxChannels, setMaxChannels] = useState(policy.maxChannelsPerRoot);
+  const [maxPersonal, setMaxPersonal] = useState(policy.maxPersonalPerLeaf);
+  const [maxMediaMB, setMaxMediaMB] = useState(Math.max(1, Math.round((policy.maxMediaBytes || 10 * 1024 * 1024) / (1024 * 1024))));
+  const [chRateHr, setChRateHr] = useState(policy.maxChannelCreatePerHour);
 
   const handleSave = async () => {
     try {
@@ -313,7 +320,14 @@ function PolicyTab({ policy, t }: { policy: AdminPolicy; t: AdminTranslator }) {
         allowDME2EE,
         requireBotDeclaration: requireBot,
         allowPublicCreate: allowPublic,
+        allowPrivateCreate: allowPrivate,
         bufferRetentionSec: retentionSec,
+        mediaRetentionSec,
+        maxLeavesPerRoot: maxLeaves,
+        maxChannelsPerRoot: maxChannels,
+        maxPersonalPerLeaf: maxPersonal,
+        maxMediaBytes: Math.max(1, maxMediaMB) * 1024 * 1024,
+        maxChannelCreatePerHour: chRateHr,
       });
       adminStore.showToast(t("policy.saved", { v: String(updated.version) }));
     } catch (err) {
@@ -348,8 +362,46 @@ function PolicyTab({ policy, t }: { policy: AdminPolicy; t: AdminTranslator }) {
       </div>
 
       <div className="adm-toggle">
+        <div>
+          <strong>{t("policy.allowPrivateCreate")}</strong>
+          <div style={{ fontSize: 12.5, color: "var(--rsr-text-muted)" }}>{t("policy.allowPrivateCreateDesc")}</div>
+        </div>
+        <input type="checkbox" checked={allowPrivate} onChange={(e) => setAllowPrivate(e.target.checked)} />
+      </div>
+
+      <div className="adm-toggle">
         <strong>{t("policy.retentionSec")}</strong>
         <input className="adm-input" style={{ width: 160 }} type="number" min={60} value={retentionSec} onChange={(e) => setRetentionSec(Number(e.target.value) || 604800)} />
+      </div>
+
+      <div className="adm-toggle">
+        <strong>{t("policy.mediaRetentionSec")}</strong>
+        <input className="adm-input" style={{ width: 160 }} type="number" min={60} value={mediaRetentionSec} onChange={(e) => setMediaRetentionSec(Number(e.target.value) || 86400)} />
+      </div>
+
+      <div className="adm-toggle">
+        <strong>{t("policy.maxLeaves")}</strong>
+        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxLeaves} onChange={(e) => setMaxLeaves(Math.max(0, Number(e.target.value) || 0))} />
+      </div>
+
+      <div className="adm-toggle">
+        <strong>{t("policy.maxChannels")}</strong>
+        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxChannels} onChange={(e) => setMaxChannels(Math.max(0, Number(e.target.value) || 0))} />
+      </div>
+
+      <div className="adm-toggle">
+        <strong>{t("policy.maxPersonal")}</strong>
+        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxPersonal} onChange={(e) => setMaxPersonal(Math.max(0, Number(e.target.value) || 0))} />
+      </div>
+
+      <div className="adm-toggle">
+        <strong>{t("policy.maxMediaMB")}</strong>
+        <input className="adm-input" style={{ width: 160 }} type="number" min={1} max={50} value={maxMediaMB} onChange={(e) => setMaxMediaMB(Math.max(1, Math.min(50, Number(e.target.value) || 10)))} />
+      </div>
+
+      <div className="adm-toggle">
+        <strong>{t("policy.chRateHr")}</strong>
+        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={chRateHr} onChange={(e) => setChRateHr(Math.max(0, Number(e.target.value) || 0))} />
       </div>
 
       <div className="adm-row">
