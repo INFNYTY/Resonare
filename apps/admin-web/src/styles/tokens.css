@@ -1,0 +1,256 @@
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --rsr-bg-canvas: #f6f7fa;
+  --rsr-bg-rail: #eceff5;
+  --rsr-bg-sidebar: #fbfbfd;
+  --rsr-bg-surface: #ffffff;
+  --rsr-bg-elevated: #f2f4f8;
+
+  --rsr-bubble-peer: #ffffff;
+  --rsr-bubble-self: #f4eff8;
+
+  --rsr-border-subtle: rgba(24, 28, 40, 0.07);
+  --rsr-border-strong: rgba(24, 28, 40, 0.14);
+
+  --rsr-text-primary: #181c28;
+  --rsr-text-secondary: #4e586e;
+  --rsr-text-muted: #748099;
+
+  --rsr-brand-pink: #fa86c4;
+  --rsr-brand-blue: #87ceeb;
+  --rsr-brand-ink: #181c28;
+  --rsr-brand-soft-pink: rgba(250, 134, 196, 0.14);
+  --rsr-brand-soft-blue: rgba(135, 206, 235, 0.18);
+  --rsr-brand-grad: linear-gradient(135deg, var(--rsr-brand-pink), var(--rsr-brand-blue));
+
+  --rsr-status-e2ee: #15803d;
+  --rsr-status-e2ee-bg: rgba(21, 128, 61, 0.09);
+  --rsr-status-plain: #b45309;
+  --rsr-status-plain-bg: rgba(180, 83, 9, 0.09);
+  --rsr-status-danger: #c81e1e;
+
+  --rsr-radius-bubble: 18px;
+  --rsr-radius-bubble-tail: 6px;
+  --rsr-radius-card: 16px;
+  --rsr-radius-panel: 14px;
+  --rsr-radius-ctrl: 12px;
+  --rsr-radius-pill: 999px;
+
+  --rsr-shadow-sm: 0 2px 10px rgba(24, 28, 40, 0.04);
+  --rsr-shadow-md: 0 10px 30px rgba(24, 28, 40, 0.06);
+  --rsr-shadow-lg: 0 18px 48px rgba(24, 28, 40, 0.09);
+
+  --rsr-scrollbar-thumb: rgba(24, 28, 40, 0.16);
+  --rsr-scrollbar-thumb-hover: rgba(24, 28, 40, 0.28);
+
+  --rsr-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --rsr-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --rsr-bg-canvas: #0f1117;
+  --rsr-bg-rail: #0b0d12;
+  --rsr-bg-sidebar: #141720;
+  --rsr-bg-surface: #1a1e29;
+  --rsr-bg-elevated: #222736;
+
+  --rsr-bubble-peer: #1d2230;
+  --rsr-bubble-self: #262438;
+
+  --rsr-border-subtle: rgba(255, 255, 255, 0.07);
+  --rsr-border-strong: rgba(255, 255, 255, 0.14);
+
+  --rsr-text-primary: #edf0f7;
+  --rsr-text-secondary: #b2bcd0;
+  --rsr-text-muted: #7d88a1;
+
+  --rsr-brand-pink: #fa86c4;
+  --rsr-brand-blue: #87ceeb;
+  --rsr-brand-ink: #141720;
+  --rsr-brand-soft-pink: rgba(250, 134, 196, 0.16);
+  --rsr-brand-soft-blue: rgba(135, 206, 235, 0.16);
+  --rsr-brand-grad: linear-gradient(135deg, var(--rsr-brand-pink), var(--rsr-brand-blue));
+
+  --rsr-status-e2ee: #4ade80;
+  --rsr-status-e2ee-bg: rgba(74, 222, 128, 0.12);
+  --rsr-status-plain: #fbbf24;
+  --rsr-status-plain-bg: rgba(251, 191, 36, 0.12);
+  --rsr-status-danger: #f87171;
+
+  --rsr-scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --rsr-scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+
+  --rsr-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.2);
+  --rsr-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.32);
+  --rsr-shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.44);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rsr-scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--rsr-scrollbar-thumb);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--rsr-scrollbar-thumb-hover);
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+body {
+  margin: 0;
+  font-family: var(--rsr-font-sans);
+  background: var(--rsr-bg-canvas);
+  color: var(--rsr-text-primary);
+  font-size: 14.5px;
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+}
+
+code {
+  font-family: var(--rsr-font-mono);
+}
+
+.rsr-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--rsr-border-subtle);
+  background: var(--rsr-bg-surface);
+  color: var(--rsr-text-primary);
+  border-radius: var(--rsr-radius-ctrl);
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+
+.rsr-btn:hover:not(:disabled) {
+  background: var(--rsr-bg-elevated);
+  border-color: var(--rsr-border-strong);
+}
+
+.rsr-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.rsr-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rsr-btn-accent {
+  border: none;
+  background: var(--rsr-brand-grad);
+  color: var(--rsr-brand-ink);
+  box-shadow: var(--rsr-shadow-sm);
+}
+
+.rsr-btn-accent:hover:not(:disabled) {
+  opacity: 0.92;
+  background: var(--rsr-brand-grad);
+}
+
+.rsr-mono {
+  font-family: var(--rsr-font-mono);
+  font-size: 12px;
+}
+
+.rsr-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: var(--rsr-radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--rsr-border-subtle);
+  background: var(--rsr-bg-surface);
+  color: var(--rsr-text-secondary);
+}
+
+.rsr-badge-ok {
+  color: var(--rsr-status-e2ee);
+  background: var(--rsr-status-e2ee-bg);
+  border-color: transparent;
+}
+
+.rsr-badge-warn {
+  color: var(--rsr-status-plain);
+  background: var(--rsr-status-plain-bg);
+  border-color: transparent;
+}
+
+.rsr-badge-err {
+  color: var(--rsr-status-danger);
+}
+
+.rsr-poc-wrap {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 32px 24px 64px;
+}
+
+.rsr-poc-card {
+  background: var(--rsr-bg-surface);
+  border: 1px solid var(--rsr-border-subtle);
+  border-radius: var(--rsr-radius-card);
+  box-shadow: var(--rsr-shadow-md);
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.rsr-poc-panel {
+  border: 1px solid var(--rsr-border-subtle);
+  border-radius: var(--rsr-radius-panel);
+  background: var(--rsr-bg-elevated);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rsr-poc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 13.5px;
+}

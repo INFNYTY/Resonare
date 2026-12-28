@@ -1,0 +1,35 @@
+services:
+  resonare-server:
+    build:
+      context: ..
+      dockerfile: deploy/server.Containerfile
+    environment:
+      RESONARE_SERVER_KEY: "${RESONARE_SERVER_KEY}"
+      RESONARE_MASTER_KEY: "${RESONARE_MASTER_KEY}"
+      RESONARE_ADMIN_TOKEN: "${RESONARE_ADMIN_TOKEN}"
+    command:
+      - "-host"
+      - "${RESONARE_HOST:-chat.local}"
+    ports:
+      - "8443:8443"
+    volumes:
+      - server-data:/data
+    restart: unless-stopped
+
+  resonare-leaf:
+    build:
+      context: ..
+      dockerfile: deploy/leaf.Containerfile
+    environment:
+      RESONARE_LEAF_KEY: "${RESONARE_LEAF_KEY}"
+    ports:
+      - "8080:8080"
+    volumes:
+      - leaf-data:/data
+    depends_on:
+      - resonare-server
+    restart: unless-stopped
+
+volumes:
+  server-data:
+  leaf-data:

@@ -1,10 +1,25 @@
-.PHONY: test web-build sync-mygo-web mygo-build-linux mygo-build-windows mygo-doctor
+.PHONY: test web-build admin-web-build sync-admin-web server-build leaf-build build-all sync-mygo-web mygo-build-linux mygo-build-windows mygo-doctor
 
 test:
 	go test -v ./...
 
 web-build:
 	pnpm --dir apps/web build
+
+admin-web-build:
+	pnpm --dir apps/admin-web build
+
+sync-admin-web: admin-web-build
+	rm -rf cmd/resonare-server/admindist/*
+	cp -r apps/admin-web/dist/* cmd/resonare-server/admindist/
+
+server-build: sync-admin-web
+	go build -o build/resonare-server ./cmd/resonare-server
+
+leaf-build: web-build
+	go build -o build/resonare-leaf ./cmd/resonare-leaf
+
+build-all: server-build leaf-build
 
 sync-mygo-web: web-build
 	rm -rf apps/mygo-app/webdist/*
