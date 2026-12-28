@@ -1,1 +1,125 @@
 package store
+
+import "context"
+
+type PolicyRecord struct {
+	Version               uint64
+	AllowDME2EE           bool
+	RequireBotDeclaration bool
+	AllowPublicCreate     bool
+	BufferRetentionSec    int64
+	SignedPolicyBytes     []byte
+	UpdatedAtMs           int64
+}
+
+type InviteRecord struct {
+	InviteID    [16]byte
+	TokenHash   [32]byte
+	MaxUses     int64
+	UsedCount   int64
+	ExpiresAtMs int64
+	Revoked     bool
+	CreatedAtMs int64
+}
+
+type RootRecord struct {
+	RootPub     []byte
+	Status      string
+	BotDeclared bool
+	CreatedAtMs int64
+}
+
+type LeafRecord struct {
+	LeafPub       []byte
+	RootPub       []byte
+	AgreementPub  []byte
+	Status        string
+	CosignedBytes []byte
+	CreatedAtMs   int64
+}
+
+type ProfileRecord struct {
+	LeafPub            []byte
+	Revision           uint64
+	SignedProfileBytes []byte
+	UpdatedAtMs        int64
+}
+
+type ChannelRecord struct {
+	ChannelID     [16]byte
+	HostServer    string
+	Slug          string
+	Kind          string
+	Title         string
+	JoinTokenHash []byte
+	NextSeq       uint64
+	CreatedAtMs   int64
+}
+
+type MemberRecord struct {
+	ChannelID [16]byte
+	LeafPub   []byte
+	RootPub   []byte
+	Role      string
+	JoinedSeq uint64
+	State     string
+}
+
+type DeltaRecord struct {
+	ChannelID    [16]byte
+	ChannelSeq   uint64
+	ServerTimeMs int64
+	TargetLeaf   []byte
+	SealedBytes  []byte
+	ExpiresAtMs  int64
+}
+
+type PolicyStore interface {
+	GetPolicy(ctx context.Context) (PolicyRecord, error)
+	PutPolicy(ctx context.Context, p PolicyRecord) error
+}
+
+type InviteStore interface {
+	CreateInvite(ctx context.Context, inv InviteRecord) error
+	RedeemInviteAndBindRoot(ctx context.Context, tokenHash [32]byte, rootPub []byte, botDeclared bool, nowMs int64) error
+	RevokeInvite(ctx context.Context, inviteID [16]byte) error
+	DeleteExpiredInvites(ctx context.Context, nowMs int64) (int64, error)
+}
+
+type IdentityStore interface {
+	GetRoot(ctx context.Context, rootPub []byte) (RootRecord, error)
+	RevokeRoot(ctx context.Context, rootPub []byte) error
+	RegisterLeaf(ctx context.Context, leaf LeafRecord) error
+	GetLeaf(ctx context.Context, leafPub []byte) (LeafRecord, error)
+	RetireLeaf(ctx context.Context, leafPub []byte) error
+	UpsertProfile(ctx context.Context, prof ProfileRecord) error
+	GetProfile(ctx context.Context, leafPub []byte) (ProfileRecord, error)
+}
+
+type ChannelStore interface {
+	CreateChannel(ctx context.Context, ch ChannelRecord, owner MemberRecord) error
+	GetChannelByID(ctx context.Context, channelID [16]byte) (ChannelRecord, error)
+	ResolveChannelBySlug(ctx context.Context, slug string) (ChannelRecord, error)
+	ListPublicChannels(ctx context.Context) ([]ChannelRecord, error)
+	ListChannelsByRoot(ctx context.Context, rootPub []byte) ([]ChannelRecord, error)
+	JoinChannel(ctx context.Context, m MemberRecord) (uint64, error)
+	LeaveChannel(ctx context.Context, channelID [16]byte, leafPub []byte) error
+	GetMember(ctx context.Context, channelID [16]byte, leafPub []byte) (MemberRecord, error)
+	ListActiveMembers(ctx context.Context, channelID [16]byte) ([]MemberRecord, error)
+	ListActiveMembersByRoot(ctx context.Context, channelID [16]byte, rootPub []byte) ([]MemberRecord, error)
+}
+
+type BufferStore interface {
+	AppendDelta(ctx context.Context, channelID [16]byte, targetLeaf []byte, serverTimeMs, expiresAtMs int64, seal func(seq uint64) ([]byte, error)) (DeltaRecord, error)
+	ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64) (uint64, []MemberRecord, []DeltaRecord, error)
+	DeleteExpiredDeltas(ctx context.Context, nowMs int64) (int64, error)
+}
+
+type Store interface {
+	PolicyStore
+	InviteStore
+	IdentityStore
+	ChannelStore
+	BufferStore
+	Close() error
+}

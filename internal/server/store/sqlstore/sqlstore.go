@@ -1,0 +1,787 @@
+package sqlstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/INFNYTY/resonare/internal/server/store"
+	"github.com/INFNYTY/resonare/pkg/protocol"
+)
+
+type Adapter struct {
+	db      *sql.DB
+	dialect Dialect
+}
+
+func New(db *sql.DB, dialect Dialect) *Adapter {
+	return &Adapter{db: db, dialect: dialect}
+}
+
+func (a *Adapter) p(n int) string {
+	return a.dialect.Placeholder(n)
+}
+
+func (a *Adapter) Migrate(ctx context.Context) error {
+	for _, stmt := range a.dialect.Migrations {
+		if _, err := a.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("sqlstore migrate (%s): %w", a.dialect.Name, err)
+		}
+	}
+	return nil
+}
+
+func (a *Adapter) Close() error {
+	return a.db.Close()
+}
+
+func boolToInt(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func intToBool(v int64) bool {
+	return v != 0
+}
+
+func toID(raw []byte) [16]byte {
+	var id [16]byte
+	copy(id[:], raw)
+	return id
+}
+
+func toHash(raw []byte) [32]byte {
+	var h [32]byte
+	copy(h[:], raw)
+	return h
+}
+
+func nullableBytes(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") ||
+		strings.Contains(msg, "duplicate key value violates unique constraint")
+}
+
+func (a *Adapter) GetPolicy(ctx context.Context) (store.PolicyRecord, error) {
+	var rec store.PolicyRecord
+	var version int64
+	var allowDM, requireBot, allowPub int64
+	err := a.db.QueryRowContext(
+		ctx,
+		`SELECT version, allow_dm_e2ee, require_bot_declaration, allow_public_create, buffer_retention_sec, signed_policy_bytes, updated_at_ms
+		 FROM server_policies WHERE id = 1`,
+	).Scan(&version, &allowDM, &requireBot, &allowPub, &rec.BufferRetentionSec, &rec.SignedPolicyBytes, &rec.UpdatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	if err != nil {
+		return rec, err
+	}
+	rec.Version = uint64(version)
+	rec.AllowDME2EE = intToBool(allowDM)
+	rec.RequireBotDeclaration = intToBool(requireBot)
+	rec.AllowPublicCreate = intToBool(allowPub)
+	return rec, nil
+}
+
+func (a *Adapter) PutPolicy(ctx context.Context, p store.PolicyRecord) error {
+	query := fmt.Sprintf(
+		`INSERT INTO server_policies (id, version, allow_dm_e2ee, require_bot_declaration, allow_public_create, buffer_retention_sec, signed_policy_bytes, updated_at_ms)
+		 VALUES (1, %s, %s, %s, %s, %s, %s, %s)
+		 ON CONFLICT (id) DO UPDATE SET
+		   version = EXCLUDED.version,
+		   allow_dm_e2ee = EXCLUDED.allow_dm_e2ee,
+		   require_bot_declaration = EXCLUDED.require_bot_declaration,
+		   allow_public_create = EXCLUDED.allow_public_create,
+		   buffer_retention_sec = EXCLUDED.buffer_retention_sec,
+		   signed_policy_bytes = EXCLUDED.signed_policy_bytes,
+		   updated_at_ms = EXCLUDED.updated_at_ms`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7),
+	)
+	_, err := a.db.ExecContext(
+		ctx, query,
+		int64(p.Version), boolToInt(p.AllowDME2EE), boolToInt(p.RequireBotDeclaration),
+		boolToInt(p.AllowPublicCreate), p.BufferRetentionSec, p.SignedPolicyBytes, p.UpdatedAtMs,
+	)
+	return err
+}
+
+func (a *Adapter) CreateInvite(ctx context.Context, inv store.InviteRecord) error {
+	query := fmt.Sprintf(
+		`INSERT INTO invites (invite_id, token_hash, max_uses, used_count, expires_at_ms, revoked, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7),
+	)
+	_, err := a.db.ExecContext(
+		ctx, query,
+		inv.InviteID[:], inv.TokenHash[:], inv.MaxUses, inv.UsedCount,
+		inv.ExpiresAtMs, boolToInt(inv.Revoked), inv.CreatedAtMs,
+	)
+	if isUniqueViolation(err) {
+		return store.ErrConflict
+	}
+	return err
+}
+
+func (a *Adapter) RedeemInviteAndBindRoot(ctx context.Context, tokenHash [32]byte, rootPub []byte, botDeclared bool, nowMs int64) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var inviteID []byte
+	var maxUses, usedCount, expiresAtMs, revoked int64
+	selInvite := fmt.Sprintf(
+		`SELECT invite_id, max_uses, used_count, expires_at_ms, revoked FROM invites WHERE token_hash = %s`,
+		a.p(1),
+	)
+	err = tx.QueryRowContext(ctx, selInvite, tokenHash[:]).Scan(&inviteID, &maxUses, &usedCount, &expiresAtMs, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.ErrInvalidToken
+	}
+	if err != nil {
+		return err
+	}
+	if intToBool(revoked) {
+		return store.ErrInviteRevoked
+	}
+	if expiresAtMs > 0 && nowMs >= expiresAtMs {
+		return store.ErrInviteExpired
+	}
+	if maxUses > 0 && usedCount >= maxUses {
+		return store.ErrInviteExhausted
+	}
+
+	var existingStatus string
+	selRoot := fmt.Sprintf(`SELECT status FROM root_identities WHERE root_pub = %s`, a.p(1))
+	err = tx.QueryRowContext(ctx, selRoot, rootPub).Scan(&existingStatus)
+	if err == nil {
+		if existingStatus == store.StatusRevoked {
+			return store.ErrRootRevoked
+		}
+		return store.ErrConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	updInvite := fmt.Sprintf(
+		`UPDATE invites SET used_count = used_count + 1 WHERE invite_id = %s AND revoked = 0 AND (max_uses <= 0 OR used_count < max_uses)`,
+		a.p(1),
+	)
+	res, err := tx.ExecContext(ctx, updInvite, inviteID)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return store.ErrInviteExhausted
+	}
+
+	insRoot := fmt.Sprintf(
+		`INSERT INTO root_identities (root_pub, status, bot_declared, created_at_ms) VALUES (%s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4),
+	)
+	if _, err := tx.ExecContext(ctx, insRoot, rootPub, store.StatusActive, boolToInt(botDeclared), nowMs); err != nil {
+		if isUniqueViolation(err) {
+			return store.ErrConflict
+		}
+		return err
+	}
+	return tx.Commit()
+}
+
+func (a *Adapter) RevokeInvite(ctx context.Context, inviteID [16]byte) error {
+	query := fmt.Sprintf(`UPDATE invites SET revoked = 1 WHERE invite_id = %s`, a.p(1))
+	res, err := a.db.ExecContext(ctx, query, inviteID[:])
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (a *Adapter) DeleteExpiredInvites(ctx context.Context, nowMs int64) (int64, error) {
+	query := fmt.Sprintf(`DELETE FROM invites WHERE expires_at_ms > 0 AND expires_at_ms <= %s`, a.p(1))
+	res, err := a.db.ExecContext(ctx, query, nowMs)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (a *Adapter) GetRoot(ctx context.Context, rootPub []byte) (store.RootRecord, error) {
+	var rec store.RootRecord
+	var botInt int64
+	query := fmt.Sprintf(
+		`SELECT root_pub, status, bot_declared, created_at_ms FROM root_identities WHERE root_pub = %s`,
+		a.p(1),
+	)
+	err := a.db.QueryRowContext(ctx, query, rootPub).Scan(&rec.RootPub, &rec.Status, &botInt, &rec.CreatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	rec.BotDeclared = intToBool(botInt)
+	return rec, err
+}
+
+func (a *Adapter) RevokeRoot(ctx context.Context, rootPub []byte) error {
+	query := fmt.Sprintf(`UPDATE root_identities SET status = %s WHERE root_pub = %s`, a.p(1), a.p(2))
+	res, err := a.db.ExecContext(ctx, query, store.StatusRevoked, rootPub)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (a *Adapter) RegisterLeaf(ctx context.Context, leaf store.LeafRecord) error {
+	status := leaf.Status
+	if status == "" {
+		status = store.StatusActive
+	}
+	query := fmt.Sprintf(
+		`INSERT INTO leaf_identities (leaf_pub, root_pub, agreement_pub, status, cosigned_bytes, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+	)
+	_, err := a.db.ExecContext(ctx, query, leaf.LeafPub, leaf.RootPub, leaf.AgreementPub, status, leaf.CosignedBytes, leaf.CreatedAtMs)
+	if isUniqueViolation(err) {
+		return store.ErrConflict
+	}
+	return err
+}
+
+func (a *Adapter) GetLeaf(ctx context.Context, leafPub []byte) (store.LeafRecord, error) {
+	var rec store.LeafRecord
+	query := fmt.Sprintf(
+		`SELECT leaf_pub, root_pub, agreement_pub, status, cosigned_bytes, created_at_ms
+		 FROM leaf_identities WHERE leaf_pub = %s`,
+		a.p(1),
+	)
+	err := a.db.QueryRowContext(ctx, query, leafPub).Scan(
+		&rec.LeafPub, &rec.RootPub, &rec.AgreementPub, &rec.Status, &rec.CosignedBytes, &rec.CreatedAtMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	return rec, err
+}
+
+func (a *Adapter) RetireLeaf(ctx context.Context, leafPub []byte) error {
+	query := fmt.Sprintf(`UPDATE leaf_identities SET status = %s WHERE leaf_pub = %s`, a.p(1), a.p(2))
+	res, err := a.db.ExecContext(ctx, query, store.StatusRetired, leafPub)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (a *Adapter) UpsertProfile(ctx context.Context, prof store.ProfileRecord) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentRev int64
+	sel := fmt.Sprintf(`SELECT revision FROM profiles WHERE leaf_pub = %s`, a.p(1))
+	err = tx.QueryRowContext(ctx, sel, prof.LeafPub).Scan(&currentRev)
+	if errors.Is(err, sql.ErrNoRows) {
+		ins := fmt.Sprintf(
+			`INSERT INTO profiles (leaf_pub, revision, signed_profile_bytes, updated_at_ms) VALUES (%s, %s, %s, %s)`,
+			a.p(1), a.p(2), a.p(3), a.p(4),
+		)
+		if _, err := tx.ExecContext(ctx, ins, prof.LeafPub, int64(prof.Revision), prof.SignedProfileBytes, prof.UpdatedAtMs); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err != nil {
+		return err
+	}
+	if int64(prof.Revision) <= currentRev {
+		return store.ErrConflict
+	}
+	upd := fmt.Sprintf(
+		`UPDATE profiles SET revision = %s, signed_profile_bytes = %s, updated_at_ms = %s WHERE leaf_pub = %s`,
+		a.p(1), a.p(2), a.p(3), a.p(4),
+	)
+	if _, err := tx.ExecContext(ctx, upd, int64(prof.Revision), prof.SignedProfileBytes, prof.UpdatedAtMs, prof.LeafPub); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (a *Adapter) GetProfile(ctx context.Context, leafPub []byte) (store.ProfileRecord, error) {
+	var rec store.ProfileRecord
+	var rev int64
+	query := fmt.Sprintf(
+		`SELECT leaf_pub, revision, signed_profile_bytes, updated_at_ms FROM profiles WHERE leaf_pub = %s`,
+		a.p(1),
+	)
+	err := a.db.QueryRowContext(ctx, query, leafPub).Scan(&rec.LeafPub, &rev, &rec.SignedProfileBytes, &rec.UpdatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	rec.Revision = uint64(rev)
+	return rec, err
+}
+
+func (a *Adapter) CreateChannel(ctx context.Context, ch store.ChannelRecord, owner store.MemberRecord) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	insCh := fmt.Sprintf(
+		`INSERT INTO channels (channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7), a.p(8),
+	)
+	if _, err := tx.ExecContext(
+		ctx, insCh,
+		ch.ChannelID[:], ch.HostServer, ch.Slug, ch.Kind, ch.Title,
+		nullableBytes(ch.JoinTokenHash), int64(ch.NextSeq), ch.CreatedAtMs,
+	); err != nil {
+		if isUniqueViolation(err) {
+			return store.ErrConflict
+		}
+		return err
+	}
+
+	state := owner.State
+	if state == "" {
+		state = store.MemberStateActive
+	}
+	insMem := fmt.Sprintf(
+		`INSERT INTO channel_members (channel_id, leaf_pub, root_pub, role, joined_seq, state)
+		 VALUES (%s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+	)
+	if _, err := tx.ExecContext(ctx, insMem, ch.ChannelID[:], owner.LeafPub, owner.RootPub, owner.Role, int64(owner.JoinedSeq), state); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func scanChannel(scanner interface{ Scan(...any) error }) (store.ChannelRecord, error) {
+	var rec store.ChannelRecord
+	var idRaw, hashRaw []byte
+	var nextSeq int64
+	if err := scanner.Scan(&idRaw, &rec.HostServer, &rec.Slug, &rec.Kind, &rec.Title, &hashRaw, &nextSeq, &rec.CreatedAtMs); err != nil {
+		return rec, err
+	}
+	rec.ChannelID = toID(idRaw)
+	rec.JoinTokenHash = hashRaw
+	rec.NextSeq = uint64(nextSeq)
+	return rec, nil
+}
+
+func (a *Adapter) GetChannelByID(ctx context.Context, channelID [16]byte) (store.ChannelRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms
+		 FROM channels WHERE channel_id = %s`,
+		a.p(1),
+	)
+	rec, err := scanChannel(a.db.QueryRowContext(ctx, query, channelID[:]))
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	return rec, err
+}
+
+func (a *Adapter) ResolveChannelBySlug(ctx context.Context, slug string) (store.ChannelRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms
+		 FROM channels WHERE slug = %s`,
+		a.p(1),
+	)
+	rec, err := scanChannel(a.db.QueryRowContext(ctx, query, slug))
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	return rec, err
+}
+
+func (a *Adapter) ListPublicChannels(ctx context.Context) ([]store.ChannelRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms
+		 FROM channels WHERE kind = %s ORDER BY created_at_ms ASC`,
+		a.p(1),
+	)
+	rows, err := a.db.QueryContext(ctx, query, protocol.ChannelKindPublic)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.ChannelRecord
+	for rows.Next() {
+		rec, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) ListChannelsByRoot(ctx context.Context, rootPub []byte) ([]store.ChannelRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT DISTINCT c.channel_id, c.host_server, c.slug, c.kind, c.title, c.join_token_hash, c.next_seq, c.created_at_ms
+		 FROM channels c
+		 JOIN channel_members m ON m.channel_id = c.channel_id
+		 WHERE m.root_pub = %s AND m.state = %s
+		 ORDER BY c.created_at_ms ASC`,
+		a.p(1), a.p(2),
+	)
+	rows, err := a.db.QueryContext(ctx, query, rootPub, store.MemberStateActive)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.ChannelRecord
+	for rows.Next() {
+		rec, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) JoinChannel(ctx context.Context, m store.MemberRecord) (uint64, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var banExists int64
+	banQuery := fmt.Sprintf(`SELECT 1 FROM channel_root_bans WHERE channel_id = %s AND root_pub = %s`, a.p(1), a.p(2))
+	err = tx.QueryRowContext(ctx, banQuery, m.ChannelID[:], m.RootPub).Scan(&banExists)
+	if err == nil {
+		return 0, store.ErrChannelBanned
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+
+	var nextSeq int64
+	seqQuery := fmt.Sprintf(`SELECT next_seq FROM channels WHERE channel_id = %s`, a.p(1))
+	err = tx.QueryRowContext(ctx, seqQuery, m.ChannelID[:]).Scan(&nextSeq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, store.ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	role := m.Role
+	if role == "" {
+		role = protocol.MemberRoleMember
+	}
+	state := m.State
+	if state == "" {
+		state = store.MemberStateActive
+	}
+	ins := fmt.Sprintf(
+		`INSERT INTO channel_members (channel_id, leaf_pub, root_pub, role, joined_seq, state)
+		 VALUES (%s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+	)
+	if _, err := tx.ExecContext(ctx, ins, m.ChannelID[:], m.LeafPub, m.RootPub, role, nextSeq, state); err != nil {
+		if isUniqueViolation(err) {
+			return 0, store.ErrConflict
+		}
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return uint64(nextSeq), nil
+}
+
+func (a *Adapter) LeaveChannel(ctx context.Context, channelID [16]byte, leafPub []byte) error {
+	query := fmt.Sprintf(`DELETE FROM channel_members WHERE channel_id = %s AND leaf_pub = %s`, a.p(1), a.p(2))
+	res, err := a.db.ExecContext(ctx, query, channelID[:], leafPub)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func scanMember(scanner interface{ Scan(...any) error }) (store.MemberRecord, error) {
+	var rec store.MemberRecord
+	var chRaw []byte
+	var joinedSeq int64
+	if err := scanner.Scan(&chRaw, &rec.LeafPub, &rec.RootPub, &rec.Role, &joinedSeq, &rec.State); err != nil {
+		return rec, err
+	}
+	rec.ChannelID = toID(chRaw)
+	rec.JoinedSeq = uint64(joinedSeq)
+	return rec, nil
+}
+
+func (a *Adapter) GetMember(ctx context.Context, channelID [16]byte, leafPub []byte) (store.MemberRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT channel_id, leaf_pub, root_pub, role, joined_seq, state
+		 FROM channel_members WHERE channel_id = %s AND leaf_pub = %s`,
+		a.p(1), a.p(2),
+	)
+	rec, err := scanMember(a.db.QueryRowContext(ctx, query, channelID[:], leafPub))
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	return rec, err
+}
+
+func (a *Adapter) ListActiveMembers(ctx context.Context, channelID [16]byte) ([]store.MemberRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT channel_id, leaf_pub, root_pub, role, joined_seq, state
+		 FROM channel_members WHERE channel_id = %s AND state = %s
+		 ORDER BY joined_seq ASC`,
+		a.p(1), a.p(2),
+	)
+	rows, err := a.db.QueryContext(ctx, query, channelID[:], store.MemberStateActive)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.MemberRecord
+	for rows.Next() {
+		rec, err := scanMember(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) ListActiveMembersByRoot(ctx context.Context, channelID [16]byte, rootPub []byte) ([]store.MemberRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT channel_id, leaf_pub, root_pub, role, joined_seq, state
+		 FROM channel_members WHERE channel_id = %s AND root_pub = %s AND state = %s`,
+		a.p(1), a.p(2), a.p(3),
+	)
+	rows, err := a.db.QueryContext(ctx, query, channelID[:], rootPub, store.MemberStateActive)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []store.MemberRecord
+	for rows.Next() {
+		rec, err := scanMember(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (a *Adapter) AppendDelta(ctx context.Context, channelID [16]byte, targetLeaf []byte, serverTimeMs, expiresAtMs int64, seal func(seq uint64) ([]byte, error)) (store.DeltaRecord, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return store.DeltaRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	updSeq := fmt.Sprintf(`UPDATE channels SET next_seq = next_seq + 1 WHERE channel_id = %s`, a.p(1))
+	res, err := tx.ExecContext(ctx, updSeq, channelID[:])
+	if err != nil {
+		return store.DeltaRecord{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return store.DeltaRecord{}, err
+	}
+	if n == 0 {
+		return store.DeltaRecord{}, store.ErrNotFound
+	}
+
+	var seq int64
+	selSeq := fmt.Sprintf(`SELECT next_seq FROM channels WHERE channel_id = %s`, a.p(1))
+	if err := tx.QueryRowContext(ctx, selSeq, channelID[:]).Scan(&seq); err != nil {
+		return store.DeltaRecord{}, err
+	}
+
+	sealed, err := seal(uint64(seq))
+	if err != nil {
+		return store.DeltaRecord{}, err
+	}
+
+	ins := fmt.Sprintf(
+		`INSERT INTO buffered_deltas (channel_id, channel_seq, server_time_ms, target_leaf, sealed_bytes, expires_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+	)
+	if _, err := tx.ExecContext(ctx, ins, channelID[:], seq, serverTimeMs, nullableBytes(targetLeaf), sealed, expiresAtMs); err != nil {
+		return store.DeltaRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return store.DeltaRecord{}, err
+	}
+	return store.DeltaRecord{
+		ChannelID:    channelID,
+		ChannelSeq:   uint64(seq),
+		ServerTimeMs: serverTimeMs,
+		TargetLeaf:   append([]byte(nil), targetLeaf...),
+		SealedBytes:  sealed,
+		ExpiresAtMs:  expiresAtMs,
+	}, nil
+}
+
+func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64) (uint64, []store.MemberRecord, []store.DeltaRecord, error) {
+	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var joinedSeq int64
+	var state string
+	memQuery := fmt.Sprintf(
+		`SELECT joined_seq, state FROM channel_members WHERE channel_id = %s AND leaf_pub = %s`,
+		a.p(1), a.p(2),
+	)
+	err = tx.QueryRowContext(ctx, memQuery, channelID[:], viewerLeaf).Scan(&joinedSeq, &state)
+	if errors.Is(err, sql.ErrNoRows) || state != store.MemberStateActive {
+		return 0, nil, nil, store.ErrNotFound
+	}
+	if err != nil {
+		return 0, nil, nil, err
+	}
+
+	var atSeq int64
+	seqQuery := fmt.Sprintf(`SELECT next_seq FROM channels WHERE channel_id = %s`, a.p(1))
+	if err := tx.QueryRowContext(ctx, seqQuery, channelID[:]).Scan(&atSeq); err != nil {
+		return 0, nil, nil, err
+	}
+
+	allMembersQuery := fmt.Sprintf(
+		`SELECT channel_id, leaf_pub, root_pub, role, joined_seq, state
+		 FROM channel_members WHERE channel_id = %s AND state = %s
+		 ORDER BY joined_seq ASC`,
+		a.p(1), a.p(2),
+	)
+	mRows, err := tx.QueryContext(ctx, allMembersQuery, channelID[:], store.MemberStateActive)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	var members []store.MemberRecord
+	for mRows.Next() {
+		rec, err := scanMember(mRows)
+		if err != nil {
+			_ = mRows.Close()
+			return 0, nil, nil, err
+		}
+		members = append(members, rec)
+	}
+	if err := mRows.Close(); err != nil {
+		return 0, nil, nil, err
+	}
+	if err := mRows.Err(); err != nil {
+		return 0, nil, nil, err
+	}
+
+	floor := int64(sinceSeq)
+	if joinedSeq > floor {
+		floor = joinedSeq
+	}
+
+	deltaQuery := fmt.Sprintf(
+		`SELECT channel_id, channel_seq, server_time_ms, target_leaf, sealed_bytes, expires_at_ms
+		 FROM buffered_deltas
+		 WHERE channel_id = %s AND channel_seq > %s AND channel_seq <= %s
+		   AND (target_leaf IS NULL OR target_leaf = %s)
+		 ORDER BY channel_seq ASC`,
+		a.p(1), a.p(2), a.p(3), a.p(4),
+	)
+	dRows, err := tx.QueryContext(ctx, deltaQuery, channelID[:], floor, atSeq, viewerLeaf)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	var deltas []store.DeltaRecord
+	for dRows.Next() {
+		var rec store.DeltaRecord
+		var chRaw []byte
+		var seq int64
+		if err := dRows.Scan(&chRaw, &seq, &rec.ServerTimeMs, &rec.TargetLeaf, &rec.SealedBytes, &rec.ExpiresAtMs); err != nil {
+			_ = dRows.Close()
+			return 0, nil, nil, err
+		}
+		rec.ChannelID = toID(chRaw)
+		rec.ChannelSeq = uint64(seq)
+		deltas = append(deltas, rec)
+	}
+	if err := dRows.Close(); err != nil {
+		return 0, nil, nil, err
+	}
+	if err := dRows.Err(); err != nil {
+		return 0, nil, nil, err
+	}
+	return uint64(atSeq), members, deltas, nil
+}
+
+func (a *Adapter) DeleteExpiredDeltas(ctx context.Context, nowMs int64) (int64, error) {
+	query := fmt.Sprintf(`DELETE FROM buffered_deltas WHERE expires_at_ms > 0 AND expires_at_ms <= %s`, a.p(1))
+	res, err := a.db.ExecContext(ctx, query, nowMs)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+var _ store.Store = (*Adapter)(nil)
