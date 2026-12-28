@@ -9,8 +9,27 @@ export interface ServerPolicy {
   dm_e2ee: boolean;
   bot_decl: boolean;
   pub_create: boolean;
+  priv_create?: boolean;
   ret_sec: number;
+  media_ret_sec?: number;
+  max_leaves?: number;
+  max_ch_root?: number;
+  max_pers_leaf?: number;
+  max_media_bytes?: number;
+  ch_rate_hr?: number;
   ts: number;
+}
+
+export interface StickerView {
+  sha256: string;
+  objectId?: string;
+  contentType: string;
+  width?: number;
+  height?: number;
+  alt?: string;
+  favorite?: boolean;
+  sizeBytes?: number;
+  cached?: boolean;
 }
 
 export interface RootView {
@@ -72,6 +91,7 @@ export interface MessageView {
   replyTo?: string;
   mentions?: string[];
   attachmentIds?: string[];
+  sticker?: StickerView;
   card?: CardView;
 }
 
@@ -172,6 +192,7 @@ export interface ChatSnapshot {
   lanPairing: LANPairingSession | null;
   pendingDMRequests: PendingDMRequest[];
   pendingAttachments: PendingAttachment[];
+  stickers: StickerView[];
   stylePacks: InstalledStylePack[];
   styleSlotPrefs: Record<string, string>;
   resolvedStyle: ResolvedStyleState;
@@ -314,6 +335,7 @@ class ChatStore {
       lanPairing: null,
       pendingDMRequests: [],
       pendingAttachments: [],
+      stickers: [],
       stylePacks: BUILTIN_STYLE_PACKS,
       styleSlotPrefs: {},
       resolvedStyle: initialResolved,
@@ -491,7 +513,7 @@ class ChatStore {
   };
 
   refreshAll = async () => {
-    const [roots, leaves, servers, channels, contacts, dms, mutes, lanPeers, rawPacks, slotPrefs] = await Promise.all([
+    const [roots, leaves, servers, channels, contacts, dms, mutes, lanPeers, stickers, rawPacks, slotPrefs] = await Promise.all([
       apiJSON<RootView[]>("/api/roots").catch(() => []),
       apiJSON<LeafView[]>("/api/leaves").catch(() => []),
       apiJSON<ServerView[]>("/api/servers").catch(() => []),
@@ -500,6 +522,7 @@ class ChatStore {
       apiJSON<DMView[]>("/api/dm").catch(() => []),
       apiJSON<string[]>("/api/mutes").catch(() => []),
       apiJSON<PairedPeerView[]>("/api/lan/peers").catch(() => []),
+      apiJSON<StickerView[]>("/api/stickers").catch(() => []),
       apiJSON<Array<{ packId: string; enabled: boolean; priority: number; manifestJson: string }>>("/api/style-packs").catch(() => []),
       apiJSON<Record<string, string>>("/api/style-slots").catch(() => ({})),
     ]);
@@ -533,6 +556,7 @@ class ChatStore {
       dms: dms ?? [],
       mutedLeaves: mutes ?? [],
       lanPeers: lanPeers ?? [],
+      stickers: stickers ?? [],
       stylePacks,
       styleSlotPrefs: slotPrefs ?? {},
       resolvedStyle,
@@ -727,6 +751,67 @@ class ChatStore {
     });
     if (tok) params.set("token", tok);
     return `/api/media/download?${params.toString()}`;
+  };
+
+  stickerBlobURL = (sticker: StickerView, msg?: MessageView, viewerLeaf?: string) => {
+    const tok = getStoredLeafToken();
+    const params = new URLSearchParams({ sha256: sticker.sha256 });
+    if (msg) {
+      params.set("serverId", msg.serverId);
+      params.set("channelId", msg.channelId);
+    }
+    if (sticker.objectId) params.set("objectId", sticker.objectId);
+    if (viewerLeaf) params.set("viewerLeaf", viewerLeaf);
+    if (tok) params.set("token", tok);
+    return `/api/stickers/blob?${params.toString()}`;
+  };
+
+  importSticker = async (file: File) => {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const view = await apiJSON<StickerView>("/api/stickers/import", {
+      method: "POST",
+      body: JSON.stringify({
+        contentType: file.type || "image/png",
+        dataBase64: btoa(bin),
+        alt: file.name.replace(/\.[^.]+$/, "").slice(0, 32),
+      }),
+    });
+    const list = await apiJSON<StickerView[]>("/api/stickers").catch(() => this.state.stickers);
+    this.emit({ stickers: list ?? [view, ...this.state.stickers] });
+    return view;
+  };
+
+  setStickerFavorite = async (sha256: string, favorite: boolean) => {
+    await apiJSON("/api/stickers/favorite", {
+      method: "POST",
+      body: JSON.stringify({ sha256, favorite }),
+    });
+    const list = await apiJSON<StickerView[]>("/api/stickers").catch(() => this.state.stickers);
+    this.emit({ stickers: list ?? this.state.stickers });
+  };
+
+  sendSticker = async (sha256: string) => {
+    const { activeServerId, activeChannelId, activeLeafPub, channels, directedTargetLeaf } = this.state;
+    if (!activeServerId || !activeChannelId || !activeLeafPub) return;
+    const ch = channels.find((c) => c.serverId === activeServerId && c.channelId === activeChannelId);
+    if (ch && ch.kind === "public") {
+      await this.ensurePublicMember(ch, activeLeafPub);
+    }
+    const sent = await apiJSON<MessageView>("/api/stickers/send", {
+      method: "POST",
+      body: JSON.stringify({
+        serverId: activeServerId,
+        channelId: activeChannelId,
+        senderLeaf: activeLeafPub,
+        targetLeaf: directedTargetLeaf,
+        sha256,
+      }),
+    });
+    this.appendMessage(sent);
+    this.emit({ directedTargetLeaf: "" });
   };
 
   stageAttachment = async (file: File, targetChannelId?: string) => {

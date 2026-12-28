@@ -348,4 +348,14 @@ export const en: Record<MessageKey, string> = {
   "profileSheet.title": "QSL Card",
   "profileSheet.you": "You",
   "profileSheet.whisper": "Whisper in channel",
+
+  "channelModal.titlePlaceholder": "e.g. Night Radio Lounge",
+  "channelModal.customSlugToggle": "Advanced (custom frequency slug)",
+
+  "sticker.title": "Stickers",
+  "sticker.add": "Add sticker",
+  "sticker.empty": "No stickers yet. Add an image above to reuse it everywhere.",
+  "sticker.save": "Save sticker",
+  "sticker.saved": "Saved to stickers",
+  "sticker.alt": "Sticker",
 };

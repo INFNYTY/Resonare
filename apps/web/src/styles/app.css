@@ -1112,6 +1112,78 @@
   pointer-events: none;
 }
 
+.app-sticker-tray {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: -40px;
+  width: min(300px, calc(100vw - 32px));
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--rsr-bg-surface);
+  border: 1px solid var(--rsr-border-strong);
+  border-radius: var(--rsr-radius-panel);
+  box-shadow: var(--rsr-shadow-lg);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 50;
+  animation: rsr-pop-up var(--rsr-dur-fast) var(--rsr-ease-out);
+}
+
+.app-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.app-sticker-cell {
+  appearance: none;
+  border: 1px solid var(--rsr-border-subtle);
+  background: var(--rsr-bg-elevated);
+  border-radius: var(--rsr-radius-ctrl);
+  padding: 4px;
+  aspect-ratio: 1 / 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--rsr-dur-fast) var(--rsr-ease-out), border-color var(--rsr-dur-fast) var(--rsr-ease-out);
+}
+
+.app-sticker-cell:hover {
+  transform: scale(1.06);
+  border-color: var(--rsr-brand-blue);
+}
+
+.app-sticker-cell img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.app-sticker-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--rsr-text-muted);
+}
+
+.app-sticker-wrap {
+  cursor: pointer;
+  display: inline-block;
+}
+
+.app-sticker-img {
+  max-width: 156px;
+  max-height: 156px;
+  border-radius: var(--rsr-radius-ctrl);
+  display: block;
+  object-fit: contain;
+  box-shadow: var(--rsr-shadow-sm);
+}
+
 .app-inspector-exit {
   animation: rsr-slide-out-right var(--rsr-dur-normal) var(--rsr-ease-out) forwards;
   pointer-events: none;

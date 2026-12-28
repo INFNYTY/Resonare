@@ -15,6 +15,7 @@ import {
   IconPlus,
   IconReply,
   IconSend,
+  IconSticker,
   IconSun,
   IconSync,
   IconTrash,
@@ -79,6 +80,7 @@ function formatInboxTime(ms: number): string {
 function previewText(msg: MessageView | undefined, t: Translator): string {
   if (!msg) return t("inbox.noMessagesYet");
   if (msg.retracted) return t("chat.retracted");
+  if (msg.sticker) return `[${t("sticker.alt")}]`;
   if (msg.card) return `[${t("chat.cardFallback")}]`;
   if (msg.text) return msg.text.replace(/\s+/g, " ").trim();
   if (msg.attachmentIds && msg.attachmentIds.length > 0) return `[${t("chat.imageAlt")}]`;
@@ -99,15 +101,19 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [stickerOpen, setStickerOpen] = useState(false);
   const [selectedMsgId, setSelectedMsgId] = useState<string | null>(null);
   const [profileLeaf, setProfileLeaf] = useState<string | null>(null);
   const plusPresence = usePresence(plusOpen, 140);
+  const stickerPresence = usePresence(stickerOpen, 140);
   const toastPresence = usePresence(Boolean(snap.toast), 170);
   const lastToast = useLastValue(snap.toast);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const stickerFileRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
   const plusRef = useRef<HTMLDivElement | null>(null);
+  const stickerRef = useRef<HTMLDivElement | null>(null);
   const lastKeyRef = useRef<string>("");
 
   const activeServer = snap.servers.find((s) => s.serverId === snap.activeServerId);
@@ -145,15 +151,19 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   }, [activeKey, messages.length, snap.activeTab, activeChannel]);
 
   useEffect(() => {
-    if (!plusOpen) return;
+    if (!plusOpen && !stickerOpen) return;
     const onDocDown = (e: MouseEvent) => {
-      if (plusRef.current && !plusRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (plusOpen && plusRef.current && !plusRef.current.contains(target)) {
         setPlusOpen(false);
+      }
+      if (stickerOpen && stickerRef.current && !stickerRef.current.contains(target)) {
+        setStickerOpen(false);
       }
     };
     document.addEventListener("mousedown", onDocDown);
     return () => document.removeEventListener("mousedown", onDocDown);
-  }, [plusOpen]);
+  }, [plusOpen, stickerOpen]);
 
   const leafName = (pub: string) => {
     const local = snap.leaves.find((l) => l.leafPub === pub);
@@ -566,6 +576,25 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                                   <div className={`app-bubble ${isSelf ? "app-bubble-self" : ""}`}>
                                     <span className="app-retracted">{t("chat.retracted")}</span>
                                   </div>
+                                ) : msg.sticker ? (
+                                  <div
+                                    className="app-sticker-wrap"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedMsgId(actionsOpen ? null : msg.messageId);
+                                    }}
+                                  >
+                                    <img
+                                      src={chatStore.stickerBlobURL(msg.sticker, msg, activeChannel.leafPub)}
+                                      alt={msg.sticker.alt || t("sticker.alt")}
+                                      className="app-sticker-img"
+                                      loading="lazy"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setLightboxSrc(chatStore.stickerBlobURL(msg.sticker!, msg, activeChannel.leafPub));
+                                      }}
+                                    />
+                                  </div>
                                 ) : msg.card ? (
                                   <CardRenderer
                                     card={msg.card}
@@ -654,6 +683,22 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                                         <span>{t("chat.directed")}</span>
                                       </button>
                                     )}
+                                    {msg.sticker && !snap.stickers.some((s) => s.sha256 === msg.sticker!.sha256) && (
+                                      <button
+                                        type="button"
+                                        className="app-action-chip"
+                                        onClick={() => {
+                                          void chatStore
+                                            .setStickerFavorite(msg.sticker!.sha256, true)
+                                            .then(() => chatStore.showToast(t("sticker.saved")))
+                                            .catch(chatStore.showError);
+                                          setSelectedMsgId(null);
+                                        }}
+                                      >
+                                        <IconSticker size={12} />
+                                        <span>{t("sticker.save")}</span>
+                                      </button>
+                                    )}
                                     {isSelf && (
                                       <button
                                         type="button"
@@ -730,6 +775,74 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                         onChange={chatStore.setActiveLeaf}
                         title={t("wb.composer.switchTitle")}
                       />
+
+                      {!isDM && (
+                      <div ref={stickerRef} className="app-plus-wrap">
+                        <input
+                          ref={stickerFileRef}
+                          type="file"
+                          accept="image/*"
+                          style={{ display: "none" }}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            void chatStore
+                              .importSticker(f)
+                              .then(() => chatStore.showToast(t("sticker.saved")))
+                              .catch(chatStore.showError)
+                              .finally(() => {
+                                if (stickerFileRef.current) stickerFileRef.current.value = "";
+                              });
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className={`rsr-btn app-icon-round ${stickerOpen ? "rsr-btn-accent" : ""}`}
+                          onClick={() => {
+                            setPlusOpen(false);
+                            setStickerOpen((v) => !v);
+                          }}
+                          aria-label={t("sticker.title")}
+                          title={t("sticker.title")}
+                        >
+                          <IconSticker size={17} />
+                        </button>
+                        {stickerPresence.mounted && (
+                          <div className={`app-sticker-tray ${stickerPresence.state === "exit" ? "app-plus-menu-exit" : ""}`}>
+                            <div className="app-between" style={{ padding: "2px 4px 6px" }}>
+                              <strong style={{ fontSize: 12.5 }}>{t("sticker.title")}</strong>
+                              <button
+                                type="button"
+                                className="rsr-btn app-btn-sm"
+                                onClick={() => stickerFileRef.current?.click()}
+                              >
+                                {t("sticker.add")}
+                              </button>
+                            </div>
+                            {snap.stickers.length === 0 ? (
+                              <div className="app-sticker-empty">{t("sticker.empty")}</div>
+                            ) : (
+                              <div className="app-sticker-grid">
+                                {snap.stickers.map((stk) => (
+                                  <button
+                                    key={stk.sha256}
+                                    type="button"
+                                    className="app-sticker-cell"
+                                    title={stk.alt || t("sticker.alt")}
+                                    onClick={() => {
+                                      setStickerOpen(false);
+                                      void chatStore.sendSticker(stk.sha256).catch(chatStore.showError);
+                                    }}
+                                  >
+                                    <img src={chatStore.stickerBlobURL(stk)} alt={stk.alt || t("sticker.alt")} />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      )}
 
                       <div ref={plusRef} className="app-plus-wrap">
                         <input

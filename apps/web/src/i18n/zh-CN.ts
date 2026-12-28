@@ -346,6 +346,16 @@ export const zhCN = {
   "profileSheet.title": "呼号通联卡",
   "profileSheet.you": "我自己",
   "profileSheet.whisper": "发送频道轻语",
+
+  "channelModal.titlePlaceholder": "例如：无线电爱好者的茶水间",
+  "channelModal.customSlugToggle": "高级选项（自定义频点标识）",
+
+  "sticker.title": "表情包",
+  "sticker.add": "添加表情",
+  "sticker.empty": "还没有收藏的表情包，点击上方添加一张图片吧。",
+  "sticker.save": "存为常用",
+  "sticker.saved": "已加入常用表情",
+  "sticker.alt": "表情包",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

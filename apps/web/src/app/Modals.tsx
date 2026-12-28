@@ -74,12 +74,14 @@ function ChannelModal({ snap, t }: ModalsProps) {
   const [dir, setDir] = useState<"forward" | "backward">("forward");
   const [slug, setSlug] = useState("");
   const [slugEdited, setSlugEdited] = useState(false);
+  const [showCustomSlug, setShowCustomSlug] = useState(false);
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState("public");
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
   const [createdToken, setCreatedToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const customSlugPresence = usePresence(showCustomSlug && kind === "public", 160);
 
   const goStep = (next: number) => {
     setDir(next > step ? "forward" : "backward");
@@ -94,15 +96,17 @@ function ChannelModal({ snap, t }: ModalsProps) {
   };
 
   const handleCreate = async () => {
-    if (!slug.trim() || !snap.activeServerId || !snap.activeLeafPub) return;
+    const cleanTitle = title.trim();
+    if (!cleanTitle || !snap.activeServerId || !snap.activeLeafPub) return;
+    const finalSlug = kind === "public" && slugEdited ? slug.trim() : (kind === "public" ? slugifyTitle(cleanTitle) : "");
     setBusy(true);
     try {
       const res = await chatStore.createChannel(
         snap.activeServerId,
         snap.activeLeafPub,
-        slug.trim(),
+        finalSlug,
         kind,
-        title.trim() || slug.trim(),
+        cleanTitle,
       );
       if (res.joinToken) {
         setCreatedToken(res.joinToken);
@@ -215,21 +219,33 @@ function ChannelModal({ snap, t }: ModalsProps) {
                   className="app-input"
                   value={title}
                   onChange={(e) => handleTitleChange(e.target.value)}
-                  placeholder="AI Agents"
+                  placeholder={t("channelModal.titlePlaceholder")}
                 />
               </div>
-              <div className="app-field">
-                <label className="app-label">{t("channelModal.slug")}</label>
-                <input
-                  className="app-input rsr-mono"
-                  value={slug}
-                  onChange={(e) => {
-                    setSlugEdited(true);
-                    setSlug(e.target.value);
-                  }}
-                  placeholder="ai.agents"
-                />
-              </div>
+              {kind === "public" && (
+                <>
+                  <button type="button" className="app-disclosure-btn" onClick={() => setShowCustomSlug((v) => !v)}>
+                    <IconChevronRight size={14} className={showCustomSlug ? "app-chevron-down" : ""} />
+                    <span>{t("channelModal.customSlugToggle")}</span>
+                  </button>
+                  {customSlugPresence.mounted && (
+                    <div className={`app-disclosure-panel ${customSlugPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
+                      <div className="app-field">
+                        <label className="app-label">{t("channelModal.slug")}</label>
+                        <input
+                          className="app-input rsr-mono"
+                          value={slug}
+                          onChange={(e) => {
+                            setSlugEdited(true);
+                            setSlug(e.target.value);
+                          }}
+                          placeholder="ai.agents"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="app-wizard-actions">
                 <button type="button" className="rsr-btn app-btn-lg" onClick={() => goStep(0)}>
                   <IconBack size={16} />
@@ -239,7 +255,7 @@ function ChannelModal({ snap, t }: ModalsProps) {
                   type="button"
                   className="rsr-btn rsr-btn-accent app-btn-lg"
                   style={{ flex: 1 }}
-                  disabled={!slug.trim() || !snap.activeServerId || !snap.activeLeafPub || busy}
+                  disabled={!title.trim() || !snap.activeServerId || !snap.activeLeafPub || busy}
                   onClick={() => void handleCreate()}
                 >
                   {t("common.create")}
