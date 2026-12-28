@@ -90,11 +90,42 @@ var SQLiteDialect = Dialect{
 			channel_seq INTEGER NOT NULL,
 			server_time_ms INTEGER NOT NULL,
 			target_leaf BLOB,
+			message_id BLOB,
+			sender_leaf BLOB,
 			sealed_bytes BLOB NOT NULL,
 			expires_at_ms INTEGER NOT NULL,
 			PRIMARY KEY (channel_id, channel_seq)
 		) STRICT`,
 		`CREATE INDEX IF NOT EXISTS idx_buffered_deltas_expires ON buffered_deltas(expires_at_ms)`,
+		`CREATE INDEX IF NOT EXISTS idx_buffered_deltas_msg ON buffered_deltas(channel_id, message_id)`,
+		`CREATE TABLE IF NOT EXISTS root_blocks (
+			blocker_root BLOB NOT NULL REFERENCES root_identities(root_pub),
+			blocked_root BLOB NOT NULL REFERENCES root_identities(root_pub),
+			created_at_ms INTEGER NOT NULL,
+			PRIMARY KEY (blocker_root, blocked_root)
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS dm_sessions (
+			channel_id BLOB PRIMARY KEY REFERENCES channels(channel_id) ON DELETE CASCADE,
+			initiator_leaf BLOB NOT NULL REFERENCES leaf_identities(leaf_pub),
+			initiator_root BLOB NOT NULL REFERENCES root_identities(root_pub),
+			target_leaf BLOB NOT NULL REFERENCES leaf_identities(leaf_pub),
+			target_root BLOB NOT NULL REFERENCES root_identities(root_pub),
+			state TEXT NOT NULL,
+			silent_rejected INTEGER NOT NULL DEFAULT 0,
+			expires_at_ms INTEGER NOT NULL,
+			created_at_ms INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX IF NOT EXISTS idx_dm_sessions_expires ON dm_sessions(expires_at_ms)`,
+		`CREATE TABLE IF NOT EXISTS media_objects (
+			object_id BLOB PRIMARY KEY,
+			channel_id BLOB NOT NULL REFERENCES channels(channel_id) ON DELETE CASCADE,
+			storage_key TEXT NOT NULL,
+			content_type TEXT NOT NULL,
+			size_bytes INTEGER NOT NULL,
+			expires_at_ms INTEGER NOT NULL,
+			created_at_ms INTEGER NOT NULL
+		) STRICT`,
+		`CREATE INDEX IF NOT EXISTS idx_media_objects_expires ON media_objects(expires_at_ms)`,
 	},
 }
 
@@ -172,10 +203,41 @@ var PostgresDialect = Dialect{
 			channel_seq BIGINT NOT NULL,
 			server_time_ms BIGINT NOT NULL,
 			target_leaf BYTEA,
+			message_id BYTEA,
+			sender_leaf BYTEA,
 			sealed_bytes BYTEA NOT NULL,
 			expires_at_ms BIGINT NOT NULL,
 			PRIMARY KEY (channel_id, channel_seq)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_buffered_deltas_expires ON buffered_deltas(expires_at_ms)`,
+		`CREATE INDEX IF NOT EXISTS idx_buffered_deltas_msg ON buffered_deltas(channel_id, message_id)`,
+		`CREATE TABLE IF NOT EXISTS root_blocks (
+			blocker_root BYTEA NOT NULL REFERENCES root_identities(root_pub),
+			blocked_root BYTEA NOT NULL REFERENCES root_identities(root_pub),
+			created_at_ms BIGINT NOT NULL,
+			PRIMARY KEY (blocker_root, blocked_root)
+		)`,
+		`CREATE TABLE IF NOT EXISTS dm_sessions (
+			channel_id BYTEA PRIMARY KEY REFERENCES channels(channel_id) ON DELETE CASCADE,
+			initiator_leaf BYTEA NOT NULL REFERENCES leaf_identities(leaf_pub),
+			initiator_root BYTEA NOT NULL REFERENCES root_identities(root_pub),
+			target_leaf BYTEA NOT NULL REFERENCES leaf_identities(leaf_pub),
+			target_root BYTEA NOT NULL REFERENCES root_identities(root_pub),
+			state TEXT NOT NULL,
+			silent_rejected BIGINT NOT NULL DEFAULT 0,
+			expires_at_ms BIGINT NOT NULL,
+			created_at_ms BIGINT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_dm_sessions_expires ON dm_sessions(expires_at_ms)`,
+		`CREATE TABLE IF NOT EXISTS media_objects (
+			object_id BYTEA PRIMARY KEY,
+			channel_id BYTEA NOT NULL REFERENCES channels(channel_id) ON DELETE CASCADE,
+			storage_key TEXT NOT NULL,
+			content_type TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL,
+			expires_at_ms BIGINT NOT NULL,
+			created_at_ms BIGINT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_media_objects_expires ON media_objects(expires_at_ms)`,
 	},
 }

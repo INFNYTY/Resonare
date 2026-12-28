@@ -172,7 +172,7 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 			t.Fatalf("create channel: %v", err)
 		}
 
-		d1, err := s.AppendDelta(ctx, chID, nil, 100, 1000, func(seq uint64) ([]byte, error) {
+		d1, err := s.AppendDelta(ctx, chID, nil, [16]byte{1}, leafA, 100, 1000, func(seq uint64) ([]byte, error) {
 			if seq != 1 {
 				t.Fatalf("expected seq 1, got %d", seq)
 			}
@@ -187,13 +187,13 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 			t.Fatalf("join B: seq=%d err=%v", joinedSeq, err)
 		}
 
-		_, err = s.AppendDelta(ctx, chID, leafA, 200, 5000, func(seq uint64) ([]byte, error) {
+		_, err = s.AppendDelta(ctx, chID, leafA, [16]byte{2}, leafA, 200, 5000, func(seq uint64) ([]byte, error) {
 			return []byte("directed-to-A"), nil
 		})
 		if err != nil {
 			t.Fatalf("append d2: %v", err)
 		}
-		_, err = s.AppendDelta(ctx, chID, nil, 300, 5000, func(seq uint64) ([]byte, error) {
+		_, err = s.AppendDelta(ctx, chID, nil, [16]byte{3}, leafA, 300, 5000, func(seq uint64) ([]byte, error) {
 			return []byte("m3-public"), nil
 		})
 		if err != nil {
@@ -226,6 +226,105 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 		}
 		if _, _, _, err := s.ReadSyncSnapshot(ctx, chID, leafB, 0); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound after leaving, got %v", err)
+		}
+		if err := s.LeaveChannel(ctx, chID, leafA); !errors.Is(err, store.ErrCannotLeaveAsOwner) {
+			t.Fatalf("expected ErrCannotLeaveAsOwner, got %v", err)
+		}
+	})
+
+	t.Run("Phase2RolesShadowFreezeDMBlockRetractMedia", func(t *testing.T) {
+		s := open(t)
+		defer func() { _ = s.Close() }()
+
+		ownerRoot, _, _ := crypto.GenerateSigningKeypair()
+		adminRoot, _, _ := crypto.GenerateSigningKeypair()
+		badRoot, _, _ := crypto.GenerateSigningKeypair()
+
+		ownerLeaf, _, _ := crypto.GenerateSigningKeypair()
+		ownerAlt, _, _ := crypto.GenerateSigningKeypair()
+		adminLeaf, _, _ := crypto.GenerateSigningKeypair()
+		badLeaf1, _, _ := crypto.GenerateSigningKeypair()
+		badLeaf2, _, _ := crypto.GenerateSigningKeypair()
+
+		tokHash := crypto.HashToken([]byte("p2-tok"))
+		_ = s.CreateInvite(ctx, store.InviteRecord{InviteID: [16]byte{50}, TokenHash: tokHash, MaxUses: 10, ExpiresAtMs: 99999, CreatedAtMs: 1})
+		for _, r := range [][]byte{ownerRoot, adminRoot, badRoot} {
+			_ = s.RedeemInviteAndBindRoot(ctx, tokHash, r, false, 2)
+		}
+		for _, l := range []store.LeafRecord{
+			{LeafPub: ownerLeaf, RootPub: ownerRoot, AgreementPub: ownerLeaf, CosignedBytes: []byte("o1"), CreatedAtMs: 3},
+			{LeafPub: ownerAlt, RootPub: ownerRoot, AgreementPub: ownerAlt, CosignedBytes: []byte("o2"), CreatedAtMs: 3},
+			{LeafPub: adminLeaf, RootPub: adminRoot, AgreementPub: adminLeaf, CosignedBytes: []byte("a1"), CreatedAtMs: 3},
+			{LeafPub: badLeaf1, RootPub: badRoot, AgreementPub: badLeaf1, CosignedBytes: []byte("b1"), CreatedAtMs: 3},
+			{LeafPub: badLeaf2, RootPub: badRoot, AgreementPub: badLeaf2, CosignedBytes: []byte("b2"), CreatedAtMs: 3},
+		} {
+			if err := s.RegisterLeaf(ctx, l); err != nil {
+				t.Fatalf("reg leaf: %v", err)
+			}
+		}
+
+		chID := [16]byte{88}
+		_ = s.CreateChannel(ctx, store.ChannelRecord{ChannelID: chID, HostServer: "h", Slug: "gov", Kind: protocol.ChannelKindPublic, Title: "Gov", CreatedAtMs: 4},
+			store.MemberRecord{ChannelID: chID, LeafPub: ownerLeaf, RootPub: ownerRoot, Role: protocol.MemberRoleOwner})
+		_, _ = s.JoinChannel(ctx, store.MemberRecord{ChannelID: chID, LeafPub: ownerAlt, RootPub: ownerRoot})
+		_, _ = s.JoinChannel(ctx, store.MemberRecord{ChannelID: chID, LeafPub: adminLeaf, RootPub: adminRoot})
+		_, _ = s.JoinChannel(ctx, store.MemberRecord{ChannelID: chID, LeafPub: badLeaf1, RootPub: badRoot})
+		_, _ = s.JoinChannel(ctx, store.MemberRecord{ChannelID: chID, LeafPub: badLeaf2, RootPub: badRoot})
+
+		if err := s.SetMemberRole(ctx, chID, ownerLeaf, adminLeaf, protocol.MemberRoleAdmin); err != nil {
+			t.Fatalf("promote admin: %v", err)
+		}
+		immRes, err := s.BanLeafWithShadowFreeze(ctx, chID, adminLeaf, ownerAlt, 10)
+		if err != nil || !immRes.TargetRemoved || len(immRes.HighPrivAlertRoot) == 0 || len(immRes.ShadowFrozenRoot) != 0 {
+			t.Fatalf("expected high-priv immunity, got %+v (%v)", immRes, err)
+		}
+		if banned, _ := s.IsRootBanned(ctx, chID, ownerRoot); banned {
+			t.Fatal("owner root must not be banned by admin")
+		}
+
+		banRes, err := s.BanLeafWithShadowFreeze(ctx, chID, adminLeaf, badLeaf1, 11)
+		if err != nil || !banRes.TargetRemoved || len(banRes.ShadowFrozenRoot) == 0 {
+			t.Fatalf("expected shadow freeze, got %+v (%v)", banRes, err)
+		}
+		mem2, err := s.GetMember(ctx, chID, badLeaf2)
+		if err != nil || mem2.State != store.MemberStateShadowFrozen {
+			t.Fatalf("expected sibling leaf shadow_frozen, got %+v (%v)", mem2, err)
+		}
+
+		if err := s.AddRootBlock(ctx, ownerRoot, badRoot, 12); err != nil {
+			t.Fatalf("add root block: %v", err)
+		}
+		if blocked, _ := s.IsRootBlocked(ctx, ownerRoot, badRoot); !blocked {
+			t.Fatal("expected root block true")
+		}
+
+		dmID := [16]byte{99}
+		_ = s.CreateDMSession(ctx, store.ChannelRecord{ChannelID: dmID, HostServer: "h", Slug: "dm-99", Kind: protocol.ChannelKindDM, CreatedAtMs: 13},
+			store.DMSessionRecord{ChannelID: dmID, InitiatorLeaf: badLeaf1, InitiatorRoot: badRoot, TargetLeaf: ownerLeaf, TargetRoot: ownerRoot, State: protocol.DMStatePending, ExpiresAtMs: 5000, CreatedAtMs: 13})
+		_, _ = s.AppendDelta(ctx, dmID, nil, [16]byte{77}, badLeaf1, 14, 9000, func(seq uint64) ([]byte, error) { return []byte("staged"), nil })
+		if _, err := s.RejectDMSession(ctx, dmID, ownerRoot, true); err != nil {
+			t.Fatalf("silent reject: %v", err)
+		}
+		expired, err := s.SweepExpiredDMSessions(ctx, 6000)
+		if err != nil || len(expired) != 1 || expired[0].State != protocol.DMStateExpired {
+			t.Fatalf("expected 1 expired dm, got %+v (%v)", expired, err)
+		}
+
+		_, _ = s.AppendDelta(ctx, chID, nil, [16]byte{55}, ownerLeaf, 15, 9000, func(seq uint64) ([]byte, error) { return []byte("orig"), nil })
+		if _, err := s.RetractDelta(ctx, chID, [16]byte{55}, ownerLeaf, 16, 9000, func(seq uint64) ([]byte, error) { return []byte("retract-notice"), nil }); err != nil {
+			t.Fatalf("retract: %v", err)
+		}
+		_, _, deltas, _ := s.ReadSyncSnapshot(ctx, chID, ownerLeaf, 0)
+		if len(deltas) != 1 || string(deltas[0].SealedBytes) != "retract-notice" {
+			t.Fatalf("expected original deleted and notice kept, got %+v", deltas)
+		}
+
+		if err := s.PutMediaObject(ctx, store.MediaObjectRecord{ObjectID: [16]byte{66}, ChannelID: chID, StorageKey: "k66", ContentType: "image/png", SizeBytes: 12, ExpiresAtMs: 1000, CreatedAtMs: 10}); err != nil {
+			t.Fatalf("put media: %v", err)
+		}
+		delMedia, err := s.DeleteExpiredMediaObjects(ctx, 2000)
+		if err != nil || len(delMedia) != 1 || delMedia[0].StorageKey != "k66" {
+			t.Fatalf("expected 1 expired media deleted, got %+v (%v)", delMedia, err)
 		}
 	})
 }

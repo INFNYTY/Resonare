@@ -1,6 +1,7 @@
 package sqlstore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -543,20 +544,208 @@ func (a *Adapter) JoinChannel(ctx context.Context, m store.MemberRecord) (uint64
 	return uint64(nextSeq), nil
 }
 
+func roleRank(role string) int {
+	switch role {
+	case protocol.MemberRoleOwner:
+		return 3
+	case protocol.MemberRoleAdmin:
+		return 2
+	case protocol.MemberRoleMember:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func (a *Adapter) LeaveChannel(ctx context.Context, channelID [16]byte, leafPub []byte) error {
-	query := fmt.Sprintf(`DELETE FROM channel_members WHERE channel_id = %s AND leaf_pub = %s`, a.p(1), a.p(2))
-	res, err := a.db.ExecContext(ctx, query, channelID[:], leafPub)
+	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
+	defer func() { _ = tx.Rollback() }()
+
+	var role, kind string
+	sel := fmt.Sprintf(
+		`SELECT m.role, c.kind FROM channel_members m
+		 JOIN channels c ON c.channel_id = m.channel_id
+		 WHERE m.channel_id = %s AND m.leaf_pub = %s`,
+		a.p(1), a.p(2),
+	)
+	err = tx.QueryRowContext(ctx, sel, channelID[:], leafPub).Scan(&role, &kind)
+	if errors.Is(err, sql.ErrNoRows) {
 		return store.ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if role == protocol.MemberRoleOwner && (kind == protocol.ChannelKindPublic || kind == protocol.ChannelKindPrivate) {
+		return store.ErrCannotLeaveAsOwner
+	}
+
+	del := fmt.Sprintf(`DELETE FROM channel_members WHERE channel_id = %s AND leaf_pub = %s`, a.p(1), a.p(2))
+	if _, err := tx.ExecContext(ctx, del, channelID[:], leafPub); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (a *Adapter) SetMemberRole(ctx context.Context, channelID [16]byte, actorLeaf, targetLeaf []byte, newRole string) error {
+	if roleRank(newRole) == 0 {
+		return store.ErrForbidden
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var actorRole string
+	selRole := fmt.Sprintf(`SELECT role FROM channel_members WHERE channel_id = %s AND leaf_pub = %s AND state = %s`, a.p(1), a.p(2), a.p(3))
+	if err := tx.QueryRowContext(ctx, selRole, channelID[:], actorLeaf, store.MemberStateActive).Scan(&actorRole); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrForbidden
+		}
+		return err
+	}
+	if actorRole != protocol.MemberRoleOwner {
+		return store.ErrForbidden
+	}
+
+	var targetRole string
+	if err := tx.QueryRowContext(ctx, selRole, channelID[:], targetLeaf, store.MemberStateActive).Scan(&targetRole); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFound
+		}
+		return err
+	}
+
+	upd := fmt.Sprintf(`UPDATE channel_members SET role = %s WHERE channel_id = %s AND leaf_pub = %s`, a.p(1), a.p(2), a.p(3))
+	if _, err := tx.ExecContext(ctx, upd, newRole, channelID[:], targetLeaf); err != nil {
+		return err
+	}
+	if newRole == protocol.MemberRoleOwner && !bytes.Equal(actorLeaf, targetLeaf) {
+		if _, err := tx.ExecContext(ctx, upd, protocol.MemberRoleAdmin, channelID[:], actorLeaf); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (a *Adapter) BanLeafWithShadowFreeze(ctx context.Context, channelID [16]byte, actorLeaf, targetLeaf []byte, nowMs int64) (store.BanResult, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return store.BanResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var actorRole string
+	var actorRoot []byte
+	selActor := fmt.Sprintf(`SELECT role, root_pub FROM channel_members WHERE channel_id = %s AND leaf_pub = %s AND state = %s`, a.p(1), a.p(2), a.p(3))
+	if err := tx.QueryRowContext(ctx, selActor, channelID[:], actorLeaf, store.MemberStateActive).Scan(&actorRole, &actorRoot); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.BanResult{}, store.ErrForbidden
+		}
+		return store.BanResult{}, err
+	}
+	actorRank := roleRank(actorRole)
+	if actorRank < roleRank(protocol.MemberRoleAdmin) {
+		return store.BanResult{}, store.ErrForbidden
+	}
+
+	var targetRole string
+	var targetRoot []byte
+	selTarget := fmt.Sprintf(`SELECT role, root_pub FROM channel_members WHERE channel_id = %s AND leaf_pub = %s`, a.p(1), a.p(2))
+	if err := tx.QueryRowContext(ctx, selTarget, channelID[:], targetLeaf).Scan(&targetRole, &targetRoot); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.BanResult{}, store.ErrNotFound
+		}
+		return store.BanResult{}, err
+	}
+
+	maxTargetRank := roleRank(targetRole)
+	rootRolesQuery := fmt.Sprintf(`SELECT role FROM channel_members WHERE channel_id = %s AND root_pub = %s AND state = %s`, a.p(1), a.p(2), a.p(3))
+	rows, err := tx.QueryContext(ctx, rootRolesQuery, channelID[:], targetRoot, store.MemberStateActive)
+	if err != nil {
+		return store.BanResult{}, err
+	}
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			_ = rows.Close()
+			return store.BanResult{}, err
+		}
+		if rk := roleRank(r); rk > maxTargetRank {
+			maxTargetRank = rk
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return store.BanResult{}, err
+	}
+
+	delTarget := fmt.Sprintf(`DELETE FROM channel_members WHERE channel_id = %s AND leaf_pub = %s`, a.p(1), a.p(2))
+	if _, err := tx.ExecContext(ctx, delTarget, channelID[:], targetLeaf); err != nil {
+		return store.BanResult{}, err
+	}
+
+	if maxTargetRank >= actorRank && !bytes.Equal(actorRoot, targetRoot) {
+		if err := tx.Commit(); err != nil {
+			return store.BanResult{}, err
+		}
+		return store.BanResult{
+			TargetRemoved:     true,
+			HighPrivAlertRoot: append([]byte(nil), targetRoot...),
+		}, nil
+	}
+
+	insBan := fmt.Sprintf(
+		`INSERT INTO channel_root_bans (channel_id, root_pub, banned_at_ms) VALUES (%s, %s, %s)
+		 ON CONFLICT (channel_id, root_pub) DO NOTHING`,
+		a.p(1), a.p(2), a.p(3),
+	)
+	if _, err := tx.ExecContext(ctx, insBan, channelID[:], targetRoot, nowMs); err != nil {
+		return store.BanResult{}, err
+	}
+	freezeSiblings := fmt.Sprintf(
+		`UPDATE channel_members SET state = %s WHERE channel_id = %s AND root_pub = %s AND state = %s`,
+		a.p(1), a.p(2), a.p(3), a.p(4),
+	)
+	if _, err := tx.ExecContext(ctx, freezeSiblings, store.MemberStateShadowFrozen, channelID[:], targetRoot, store.MemberStateActive); err != nil {
+		return store.BanResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return store.BanResult{}, err
+	}
+	return store.BanResult{
+		TargetRemoved:    true,
+		ShadowFrozenRoot: append([]byte(nil), targetRoot...),
+	}, nil
+}
+
+func (a *Adapter) IsRootBanned(ctx context.Context, channelID [16]byte, rootPub []byte) (bool, error) {
+	var exists int64
+	query := fmt.Sprintf(`SELECT 1 FROM channel_root_bans WHERE channel_id = %s AND root_pub = %s`, a.p(1), a.p(2))
+	err := a.db.QueryRowContext(ctx, query, channelID[:], rootPub).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (a *Adapter) SharesContextChannel(ctx context.Context, viewerRoot, targetLeaf []byte, contextChannelID [16]byte) (bool, error) {
+	var exists int64
+	query := fmt.Sprintf(
+		`SELECT 1 FROM channel_members v
+		 JOIN channel_members t ON t.channel_id = v.channel_id
+		 WHERE v.channel_id = %s AND v.root_pub = %s AND v.state = %s
+		   AND t.leaf_pub = %s AND t.state = %s
+		 LIMIT 1`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5),
+	)
+	err := a.db.QueryRowContext(ctx, query, contextChannelID[:], viewerRoot, store.MemberStateActive, targetLeaf, store.MemberStateActive).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func scanMember(scanner interface{ Scan(...any) error }) (store.MemberRecord, error) {
@@ -631,7 +820,257 @@ func (a *Adapter) ListActiveMembersByRoot(ctx context.Context, channelID [16]byt
 	return out, rows.Err()
 }
 
-func (a *Adapter) AppendDelta(ctx context.Context, channelID [16]byte, targetLeaf []byte, serverTimeMs, expiresAtMs int64, seal func(seq uint64) ([]byte, error)) (store.DeltaRecord, error) {
+func (a *Adapter) CreateDMSession(ctx context.Context, ch store.ChannelRecord, dm store.DMSessionRecord) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	insCh := fmt.Sprintf(
+		`INSERT INTO channels (channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, NULL, 0, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+	)
+	if _, err := tx.ExecContext(ctx, insCh, ch.ChannelID[:], ch.HostServer, ch.Slug, protocol.ChannelKindDM, ch.Title, ch.CreatedAtMs); err != nil {
+		return err
+	}
+
+	insMem := fmt.Sprintf(
+		`INSERT INTO channel_members (channel_id, leaf_pub, root_pub, role, joined_seq, state)
+		 VALUES (%s, %s, %s, %s, 0, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5),
+	)
+	if _, err := tx.ExecContext(ctx, insMem, ch.ChannelID[:], dm.InitiatorLeaf, dm.InitiatorRoot, protocol.MemberRoleMember, store.MemberStateActive); err != nil {
+		return err
+	}
+	if !dm.SilentRejected {
+		if _, err := tx.ExecContext(ctx, insMem, ch.ChannelID[:], dm.TargetLeaf, dm.TargetRoot, protocol.MemberRoleMember, store.MemberStateActive); err != nil {
+			return err
+		}
+	}
+
+	insDM := fmt.Sprintf(
+		`INSERT INTO dm_sessions (channel_id, initiator_leaf, initiator_root, target_leaf, target_root, state, silent_rejected, expires_at_ms, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7), a.p(8), a.p(9),
+	)
+	if _, err := tx.ExecContext(
+		ctx, insDM,
+		dm.ChannelID[:], dm.InitiatorLeaf, dm.InitiatorRoot, dm.TargetLeaf, dm.TargetRoot,
+		dm.State, boolToInt(dm.SilentRejected), dm.ExpiresAtMs, dm.CreatedAtMs,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func scanDMSession(scanner interface{ Scan(...any) error }) (store.DMSessionRecord, error) {
+	var rec store.DMSessionRecord
+	var chRaw []byte
+	var silent int64
+	if err := scanner.Scan(
+		&chRaw, &rec.InitiatorLeaf, &rec.InitiatorRoot, &rec.TargetLeaf, &rec.TargetRoot,
+		&rec.State, &silent, &rec.ExpiresAtMs, &rec.CreatedAtMs,
+	); err != nil {
+		return rec, err
+	}
+	rec.ChannelID = toID(chRaw)
+	rec.SilentRejected = intToBool(silent)
+	return rec, nil
+}
+
+func (a *Adapter) GetDMSession(ctx context.Context, channelID [16]byte) (store.DMSessionRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT channel_id, initiator_leaf, initiator_root, target_leaf, target_root, state, silent_rejected, expires_at_ms, created_at_ms
+		 FROM dm_sessions WHERE channel_id = %s`,
+		a.p(1),
+	)
+	rec, err := scanDMSession(a.db.QueryRowContext(ctx, query, channelID[:]))
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	return rec, err
+}
+
+func (a *Adapter) AcceptDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte) (store.DMSessionRecord, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return store.DMSessionRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	sel := fmt.Sprintf(
+		`SELECT channel_id, initiator_leaf, initiator_root, target_leaf, target_root, state, silent_rejected, expires_at_ms, created_at_ms
+		 FROM dm_sessions WHERE channel_id = %s`,
+		a.p(1),
+	)
+	rec, err := scanDMSession(tx.QueryRowContext(ctx, sel, channelID[:]))
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	if err != nil {
+		return rec, err
+	}
+	if !bytes.Equal(rec.TargetRoot, targetRoot) || rec.State != protocol.DMStatePending || rec.SilentRejected {
+		return rec, store.ErrForbidden
+	}
+	upd := fmt.Sprintf(`UPDATE dm_sessions SET state = %s WHERE channel_id = %s`, a.p(1), a.p(2))
+	if _, err := tx.ExecContext(ctx, upd, protocol.DMStateActive, channelID[:]); err != nil {
+		return rec, err
+	}
+	rec.State = protocol.DMStateActive
+	return rec, tx.Commit()
+}
+
+func (a *Adapter) RejectDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte, silent bool) (store.DMSessionRecord, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return store.DMSessionRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	sel := fmt.Sprintf(
+		`SELECT channel_id, initiator_leaf, initiator_root, target_leaf, target_root, state, silent_rejected, expires_at_ms, created_at_ms
+		 FROM dm_sessions WHERE channel_id = %s`,
+		a.p(1),
+	)
+	rec, err := scanDMSession(tx.QueryRowContext(ctx, sel, channelID[:]))
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	if err != nil {
+		return rec, err
+	}
+	if !bytes.Equal(rec.TargetRoot, targetRoot) || rec.State != protocol.DMStatePending {
+		return rec, store.ErrForbidden
+	}
+
+	delDeltas := fmt.Sprintf(`DELETE FROM buffered_deltas WHERE channel_id = %s`, a.p(1))
+	if _, err := tx.ExecContext(ctx, delDeltas, channelID[:]); err != nil {
+		return rec, err
+	}
+
+	if silent {
+		upd := fmt.Sprintf(`UPDATE dm_sessions SET silent_rejected = 1 WHERE channel_id = %s`, a.p(1))
+		if _, err := tx.ExecContext(ctx, upd, channelID[:]); err != nil {
+			return rec, err
+		}
+		delTargetMem := fmt.Sprintf(`DELETE FROM channel_members WHERE channel_id = %s AND root_pub = %s`, a.p(1), a.p(2))
+		if _, err := tx.ExecContext(ctx, delTargetMem, channelID[:], targetRoot); err != nil {
+			return rec, err
+		}
+		rec.SilentRejected = true
+	} else {
+		upd := fmt.Sprintf(`UPDATE dm_sessions SET state = %s WHERE channel_id = %s`, a.p(1), a.p(2))
+		if _, err := tx.ExecContext(ctx, upd, protocol.DMStateRejected, channelID[:]); err != nil {
+			return rec, err
+		}
+		rec.State = protocol.DMStateRejected
+	}
+	return rec, tx.Commit()
+}
+
+func (a *Adapter) DestroyDMSession(ctx context.Context, channelID [16]byte, actorRoot []byte) (store.DMSessionRecord, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return store.DMSessionRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	sel := fmt.Sprintf(
+		`SELECT channel_id, initiator_leaf, initiator_root, target_leaf, target_root, state, silent_rejected, expires_at_ms, created_at_ms
+		 FROM dm_sessions WHERE channel_id = %s`,
+		a.p(1),
+	)
+	rec, err := scanDMSession(tx.QueryRowContext(ctx, sel, channelID[:]))
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	if err != nil {
+		return rec, err
+	}
+	if !bytes.Equal(rec.InitiatorRoot, actorRoot) && !bytes.Equal(rec.TargetRoot, actorRoot) {
+		return rec, store.ErrForbidden
+	}
+	upd := fmt.Sprintf(`UPDATE dm_sessions SET state = %s WHERE channel_id = %s`, a.p(1), a.p(2))
+	if _, err := tx.ExecContext(ctx, upd, protocol.DMStateDestroyed, channelID[:]); err != nil {
+		return rec, err
+	}
+	rec.State = protocol.DMStateDestroyed
+	return rec, tx.Commit()
+}
+
+func (a *Adapter) SweepExpiredDMSessions(ctx context.Context, nowMs int64) ([]store.DMSessionRecord, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	sel := fmt.Sprintf(
+		`SELECT channel_id, initiator_leaf, initiator_root, target_leaf, target_root, state, silent_rejected, expires_at_ms, created_at_ms
+		 FROM dm_sessions WHERE state = %s AND expires_at_ms <= %s`,
+		a.p(1), a.p(2),
+	)
+	rows, err := tx.QueryContext(ctx, sel, protocol.DMStatePending, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	var expired []store.DMSessionRecord
+	for rows.Next() {
+		rec, err := scanDMSession(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		expired = append(expired, rec)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	upd := fmt.Sprintf(`UPDATE dm_sessions SET state = %s WHERE channel_id = %s`, a.p(1), a.p(2))
+	delDeltas := fmt.Sprintf(`DELETE FROM buffered_deltas WHERE channel_id = %s`, a.p(1))
+	for i := range expired {
+		if _, err := tx.ExecContext(ctx, delDeltas, expired[i].ChannelID[:]); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, upd, protocol.DMStateExpired, expired[i].ChannelID[:]); err != nil {
+			return nil, err
+		}
+		expired[i].State = protocol.DMStateExpired
+	}
+	return expired, tx.Commit()
+}
+
+func (a *Adapter) AddRootBlock(ctx context.Context, blockerRoot, blockedRoot []byte, nowMs int64) error {
+	query := fmt.Sprintf(
+		`INSERT INTO root_blocks (blocker_root, blocked_root, created_at_ms) VALUES (%s, %s, %s)
+		 ON CONFLICT (blocker_root, blocked_root) DO NOTHING`,
+		a.p(1), a.p(2), a.p(3),
+	)
+	_, err := a.db.ExecContext(ctx, query, blockerRoot, blockedRoot, nowMs)
+	return err
+}
+
+func (a *Adapter) RemoveRootBlock(ctx context.Context, blockerRoot, blockedRoot []byte) error {
+	query := fmt.Sprintf(`DELETE FROM root_blocks WHERE blocker_root = %s AND blocked_root = %s`, a.p(1), a.p(2))
+	_, err := a.db.ExecContext(ctx, query, blockerRoot, blockedRoot)
+	return err
+}
+
+func (a *Adapter) IsRootBlocked(ctx context.Context, blockerRoot, blockedRoot []byte) (bool, error) {
+	var exists int64
+	query := fmt.Sprintf(`SELECT 1 FROM root_blocks WHERE blocker_root = %s AND blocked_root = %s`, a.p(1), a.p(2))
+	err := a.db.QueryRowContext(ctx, query, blockerRoot, blockedRoot).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (a *Adapter) AppendDelta(ctx context.Context, channelID [16]byte, targetLeaf []byte, messageID [16]byte, senderLeaf []byte, serverTimeMs, expiresAtMs int64, seal func(seq uint64) ([]byte, error)) (store.DeltaRecord, error) {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return store.DeltaRecord{}, err
@@ -662,12 +1101,16 @@ func (a *Adapter) AppendDelta(ctx context.Context, channelID [16]byte, targetLea
 		return store.DeltaRecord{}, err
 	}
 
+	var msgIDArg any
+	if messageID != ([16]byte{}) {
+		msgIDArg = messageID[:]
+	}
 	ins := fmt.Sprintf(
-		`INSERT INTO buffered_deltas (channel_id, channel_seq, server_time_ms, target_leaf, sealed_bytes, expires_at_ms)
-		 VALUES (%s, %s, %s, %s, %s, %s)`,
-		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+		`INSERT INTO buffered_deltas (channel_id, channel_seq, server_time_ms, target_leaf, message_id, sender_leaf, sealed_bytes, expires_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7), a.p(8),
 	)
-	if _, err := tx.ExecContext(ctx, ins, channelID[:], seq, serverTimeMs, nullableBytes(targetLeaf), sealed, expiresAtMs); err != nil {
+	if _, err := tx.ExecContext(ctx, ins, channelID[:], seq, serverTimeMs, nullableBytes(targetLeaf), msgIDArg, nullableBytes(senderLeaf), sealed, expiresAtMs); err != nil {
 		return store.DeltaRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -678,9 +1121,137 @@ func (a *Adapter) AppendDelta(ctx context.Context, channelID [16]byte, targetLea
 		ChannelSeq:   uint64(seq),
 		ServerTimeMs: serverTimeMs,
 		TargetLeaf:   append([]byte(nil), targetLeaf...),
+		MessageID:    messageID,
+		SenderLeaf:   append([]byte(nil), senderLeaf...),
 		SealedBytes:  sealed,
 		ExpiresAtMs:  expiresAtMs,
 	}, nil
+}
+
+func (a *Adapter) RetractDelta(ctx context.Context, channelID, targetMessageID [16]byte, senderLeaf []byte, serverTimeMs, expiresAtMs int64, sealNotice func(seq uint64) ([]byte, error)) (store.DeltaRecord, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return store.DeltaRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var origSender []byte
+	selOrig := fmt.Sprintf(`SELECT sender_leaf FROM buffered_deltas WHERE channel_id = %s AND message_id = %s`, a.p(1), a.p(2))
+	err = tx.QueryRowContext(ctx, selOrig, channelID[:], targetMessageID[:]).Scan(&origSender)
+	if err == nil {
+		if !bytes.Equal(origSender, senderLeaf) {
+			return store.DeltaRecord{}, store.ErrForbidden
+		}
+		del := fmt.Sprintf(`DELETE FROM buffered_deltas WHERE channel_id = %s AND message_id = %s`, a.p(1), a.p(2))
+		if _, err := tx.ExecContext(ctx, del, channelID[:], targetMessageID[:]); err != nil {
+			return store.DeltaRecord{}, err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return store.DeltaRecord{}, err
+	}
+
+	updSeq := fmt.Sprintf(`UPDATE channels SET next_seq = next_seq + 1 WHERE channel_id = %s`, a.p(1))
+	res, err := tx.ExecContext(ctx, updSeq, channelID[:])
+	if err != nil {
+		return store.DeltaRecord{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return store.DeltaRecord{}, store.ErrNotFound
+	}
+	var seq int64
+	selSeq := fmt.Sprintf(`SELECT next_seq FROM channels WHERE channel_id = %s`, a.p(1))
+	if err := tx.QueryRowContext(ctx, selSeq, channelID[:]).Scan(&seq); err != nil {
+		return store.DeltaRecord{}, err
+	}
+	sealed, err := sealNotice(uint64(seq))
+	if err != nil {
+		return store.DeltaRecord{}, err
+	}
+	ins := fmt.Sprintf(
+		`INSERT INTO buffered_deltas (channel_id, channel_seq, server_time_ms, target_leaf, message_id, sender_leaf, sealed_bytes, expires_at_ms)
+		 VALUES (%s, %s, %s, NULL, NULL, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
+	)
+	if _, err := tx.ExecContext(ctx, ins, channelID[:], seq, serverTimeMs, senderLeaf, sealed, expiresAtMs); err != nil {
+		return store.DeltaRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return store.DeltaRecord{}, err
+	}
+	return store.DeltaRecord{
+		ChannelID:    channelID,
+		ChannelSeq:   uint64(seq),
+		ServerTimeMs: serverTimeMs,
+		SenderLeaf:   append([]byte(nil), senderLeaf...),
+		SealedBytes:  sealed,
+		ExpiresAtMs:  expiresAtMs,
+	}, nil
+}
+
+func (a *Adapter) PutMediaObject(ctx context.Context, obj store.MediaObjectRecord) error {
+	query := fmt.Sprintf(
+		`INSERT INTO media_objects (object_id, channel_id, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7),
+	)
+	_, err := a.db.ExecContext(ctx, query, obj.ObjectID[:], obj.ChannelID[:], obj.StorageKey, obj.ContentType, obj.SizeBytes, obj.ExpiresAtMs, obj.CreatedAtMs)
+	return err
+}
+
+func (a *Adapter) GetMediaObject(ctx context.Context, objectID [16]byte) (store.MediaObjectRecord, error) {
+	var rec store.MediaObjectRecord
+	var oRaw, cRaw []byte
+	query := fmt.Sprintf(
+		`SELECT object_id, channel_id, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms
+		 FROM media_objects WHERE object_id = %s`,
+		a.p(1),
+	)
+	err := a.db.QueryRowContext(ctx, query, objectID[:]).Scan(&oRaw, &cRaw, &rec.StorageKey, &rec.ContentType, &rec.SizeBytes, &rec.ExpiresAtMs, &rec.CreatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, store.ErrNotFound
+	}
+	rec.ObjectID = toID(oRaw)
+	rec.ChannelID = toID(cRaw)
+	return rec, err
+}
+
+func (a *Adapter) DeleteExpiredMediaObjects(ctx context.Context, nowMs int64) ([]store.MediaObjectRecord, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	sel := fmt.Sprintf(
+		`SELECT object_id, channel_id, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms
+		 FROM media_objects WHERE expires_at_ms > 0 AND expires_at_ms <= %s`,
+		a.p(1),
+	)
+	rows, err := tx.QueryContext(ctx, sel, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.MediaObjectRecord
+	for rows.Next() {
+		var rec store.MediaObjectRecord
+		var oRaw, cRaw []byte
+		if err := rows.Scan(&oRaw, &cRaw, &rec.StorageKey, &rec.ContentType, &rec.SizeBytes, &rec.ExpiresAtMs, &rec.CreatedAtMs); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		rec.ObjectID = toID(oRaw)
+		rec.ChannelID = toID(cRaw)
+		out = append(out, rec)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	del := fmt.Sprintf(`DELETE FROM media_objects WHERE expires_at_ms > 0 AND expires_at_ms <= %s`, a.p(1))
+	if _, err := tx.ExecContext(ctx, del, nowMs); err != nil {
+		return nil, err
+	}
+	return out, tx.Commit()
 }
 
 func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64) (uint64, []store.MemberRecord, []store.DeltaRecord, error) {

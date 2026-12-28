@@ -70,8 +70,38 @@ type DeltaRecord struct {
 	ChannelSeq   uint64
 	ServerTimeMs int64
 	TargetLeaf   []byte
+	MessageID    [16]byte
+	SenderLeaf   []byte
 	SealedBytes  []byte
 	ExpiresAtMs  int64
+}
+
+type BanResult struct {
+	TargetRemoved     bool
+	ShadowFrozenRoot  []byte
+	HighPrivAlertRoot []byte
+}
+
+type DMSessionRecord struct {
+	ChannelID      [16]byte
+	InitiatorLeaf  []byte
+	InitiatorRoot  []byte
+	TargetLeaf     []byte
+	TargetRoot     []byte
+	State          string
+	SilentRejected bool
+	ExpiresAtMs    int64
+	CreatedAtMs    int64
+}
+
+type MediaObjectRecord struct {
+	ObjectID    [16]byte
+	ChannelID   [16]byte
+	StorageKey  string
+	ContentType string
+	SizeBytes   int64
+	ExpiresAtMs int64
+	CreatedAtMs int64
 }
 
 type PolicyStore interface {
@@ -107,12 +137,38 @@ type ChannelStore interface {
 	GetMember(ctx context.Context, channelID [16]byte, leafPub []byte) (MemberRecord, error)
 	ListActiveMembers(ctx context.Context, channelID [16]byte) ([]MemberRecord, error)
 	ListActiveMembersByRoot(ctx context.Context, channelID [16]byte, rootPub []byte) ([]MemberRecord, error)
+	SetMemberRole(ctx context.Context, channelID [16]byte, actorLeaf, targetLeaf []byte, newRole string) error
+	BanLeafWithShadowFreeze(ctx context.Context, channelID [16]byte, actorLeaf, targetLeaf []byte, nowMs int64) (BanResult, error)
+	IsRootBanned(ctx context.Context, channelID [16]byte, rootPub []byte) (bool, error)
+	SharesContextChannel(ctx context.Context, viewerRoot, targetLeaf []byte, contextChannelID [16]byte) (bool, error)
+}
+
+type DMStore interface {
+	CreateDMSession(ctx context.Context, ch ChannelRecord, dm DMSessionRecord) error
+	GetDMSession(ctx context.Context, channelID [16]byte) (DMSessionRecord, error)
+	AcceptDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte) (DMSessionRecord, error)
+	RejectDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte, silent bool) (DMSessionRecord, error)
+	DestroyDMSession(ctx context.Context, channelID [16]byte, actorRoot []byte) (DMSessionRecord, error)
+	SweepExpiredDMSessions(ctx context.Context, nowMs int64) ([]DMSessionRecord, error)
+}
+
+type BlockStore interface {
+	AddRootBlock(ctx context.Context, blockerRoot, blockedRoot []byte, nowMs int64) error
+	RemoveRootBlock(ctx context.Context, blockerRoot, blockedRoot []byte) error
+	IsRootBlocked(ctx context.Context, blockerRoot, blockedRoot []byte) (bool, error)
 }
 
 type BufferStore interface {
-	AppendDelta(ctx context.Context, channelID [16]byte, targetLeaf []byte, serverTimeMs, expiresAtMs int64, seal func(seq uint64) ([]byte, error)) (DeltaRecord, error)
+	AppendDelta(ctx context.Context, channelID [16]byte, targetLeaf []byte, messageID [16]byte, senderLeaf []byte, serverTimeMs, expiresAtMs int64, seal func(seq uint64) ([]byte, error)) (DeltaRecord, error)
+	RetractDelta(ctx context.Context, channelID, targetMessageID [16]byte, senderLeaf []byte, serverTimeMs, expiresAtMs int64, sealNotice func(seq uint64) ([]byte, error)) (DeltaRecord, error)
 	ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64) (uint64, []MemberRecord, []DeltaRecord, error)
 	DeleteExpiredDeltas(ctx context.Context, nowMs int64) (int64, error)
+}
+
+type MediaMetaStore interface {
+	PutMediaObject(ctx context.Context, obj MediaObjectRecord) error
+	GetMediaObject(ctx context.Context, objectID [16]byte) (MediaObjectRecord, error)
+	DeleteExpiredMediaObjects(ctx context.Context, nowMs int64) ([]MediaObjectRecord, error)
 }
 
 type Store interface {
@@ -120,6 +176,9 @@ type Store interface {
 	InviteStore
 	IdentityStore
 	ChannelStore
+	DMStore
+	BlockStore
 	BufferStore
+	MediaMetaStore
 	Close() error
 }
