@@ -272,6 +272,22 @@ export const zhCN = {
   "lan.syncBtn": "按根同步",
   "lan.syncDone": "已同步：{roots} 根 / {messages} 条新消息",
   "lan.noPeers": "暂无已配对的局域网设备",
+
+  "nav.moments": "动态广场",
+  "chat.personaUnjoined": "发言自动加入",
+  "chat.uploading": "上传中…",
+  "chat.imageAlt": "图片附件",
+  "moments.title": "动态广场",
+  "moments.subtitle": "按时间倒序聚合所有已订阅的个人动态，支持多图与评论。",
+  "moments.createOwn": "创建我的个人动态",
+  "moments.placeholder": "记录此刻的想法，支持 Markdown 与多图附件…",
+  "moments.publish": "发布动态",
+  "moments.empty": "还没有任何动态，创建或订阅一个个人动态频道吧。",
+  "moments.commentsCount": "{count} 条评论",
+  "moments.commentPlaceholder": "写评论…",
+  "moments.commentSend": "评论",
+  "moments.noComments": "暂无评论",
+  "moments.selectFeed": "发布到",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

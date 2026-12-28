@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { CustomSelect } from "../components/CustomSelect";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
 import { OFFICIAL_PACK_ID } from "../stylepacks/builtins";
@@ -97,11 +98,15 @@ function ChannelModal({ snap, t }: ModalsProps) {
           </div>
           <div className="app-field">
             <label className="app-label">{t("channelModal.kind")}</label>
-            <select className="app-select" value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="public">{t("channelModal.kindPublic")}</option>
-              <option value="private">{t("channelModal.kindPrivate")}</option>
-              <option value="personal">{t("channelModal.kindPersonal")}</option>
-            </select>
+            <CustomSelect
+              value={kind}
+              options={[
+                { value: "public", label: t("channelModal.kindPublic") },
+                { value: "private", label: t("channelModal.kindPrivate") },
+                { value: "personal", label: t("channelModal.kindPersonal") },
+              ]}
+              onChange={setKind}
+            />
           </div>
           {createdToken && (
             <div className="app-inspector-section">
@@ -152,13 +157,11 @@ function ServerModal({ snap, t }: ModalsProps) {
       <ModalHeader title={t("serverModal.title")} t={t} />
       <div className="app-field">
         <label className="app-label">{t("serverModal.selectRoot")}</label>
-        <select className="app-select" value={rootPub} onChange={(e) => setRootPub(e.target.value)}>
-          {snap.roots.map((r) => (
-            <option key={r.rootPub} value={r.rootPub}>
-              {r.label} ({r.rootPub.slice(0, 10)})
-            </option>
-          ))}
-        </select>
+        <CustomSelect
+          value={rootPub}
+          options={snap.roots.map((r) => ({ value: r.rootPub, label: r.label, meta: r.rootPub.slice(0, 10) }))}
+          onChange={setRootPub}
+        />
       </div>
       <div className="app-field">
         <label className="app-label">{t("onboarding.inviteCode")}</label>
@@ -244,11 +247,12 @@ function IdentityModal({ snap, t }: ModalsProps) {
           </div>
         ))}
         <div className="app-row">
-          <select className="app-select" style={{ flex: 1 }} value={leafRoot} onChange={(e) => setLeafRoot(e.target.value)}>
-            {snap.roots.map((r) => (
-              <option key={r.rootPub} value={r.rootPub}>{r.label}</option>
-            ))}
-          </select>
+          <CustomSelect
+            style={{ flex: 1, minWidth: 120 }}
+            value={leafRoot}
+            options={snap.roots.map((r) => ({ value: r.rootPub, label: r.label }))}
+            onChange={setLeafRoot}
+          />
           <input className="app-input" style={{ flex: 1 }} value={leafLabel} onChange={(e) => setLeafLabel(e.target.value)} placeholder={t("onboarding.leafLabelPlaceholder")} />
           <input className="app-input" style={{ flex: 1 }} value={leafName} onChange={(e) => setLeafName(e.target.value)} placeholder={t("onboarding.leafDisplayPlaceholder")} />
           <button
@@ -424,20 +428,14 @@ function StylePackModal({ snap, t }: ModalsProps) {
         {SINGULAR_SLOTS.map((slot) => (
           <div key={slot} className="app-between" style={{ gap: 10 }}>
             <span style={{ fontSize: 12.5 }}>{slotLabel(slot)}</span>
-            <select
-              className="app-select"
+            <CustomSelect
               style={{ width: 220 }}
               value={snap.styleSlotPrefs[slot] || snap.resolvedStyle.slotWinners[slot]}
-              onChange={(e) => void chatStore.setSlotPref(slot, e.target.value).catch(chatStore.showError)}
-            >
-              {snap.stylePacks
+              options={snap.stylePacks
                 .filter((p) => p.enabled && Boolean(p.manifest.singular?.[slot]))
-                .map((p) => (
-                  <option key={p.packId} value={p.packId}>
-                    {p.manifest.name}
-                  </option>
-                ))}
-            </select>
+                .map((p) => ({ value: p.packId, label: p.manifest.name }))}
+              onChange={(val) => void chatStore.setSlotPref(slot, val).catch(chatStore.showError)}
+            />
           </div>
         ))}
       </section>
@@ -534,12 +532,14 @@ function BackupModal({ snap, t }: ModalsProps) {
 
       <section className="app-inspector-section">
         <input className="app-input" type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} placeholder={t("backupModal.passphrase")} />
-        <select className="app-select" value={rootScope} onChange={(e) => setRootScope(e.target.value)}>
-          <option value="">{t("backupModal.scopeAll")}</option>
-          {snap.roots.map((r) => (
-            <option key={r.rootPub} value={r.rootPub}>{r.label}</option>
-          ))}
-        </select>
+        <CustomSelect
+          value={rootScope}
+          options={[
+            { value: "", label: t("backupModal.scopeAll") },
+            ...snap.roots.map((r) => ({ value: r.rootPub, label: r.label })),
+          ]}
+          onChange={setRootScope}
+        />
         <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!passphrase} onClick={() => void handleExport()}>
           {t("backupModal.exportBtn")}
         </button>

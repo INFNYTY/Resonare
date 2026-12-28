@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { CustomSelect } from "../components/CustomSelect";
+import { Lightbox } from "../components/Lightbox";
 import { Logo } from "../components/Logo";
 import { MarkdownText } from "../components/MarkdownText";
 import type { Translator } from "../i18n";
@@ -6,6 +8,7 @@ import { channelKey, chatStore, type ChannelView, type ChatSnapshot } from "../s
 import { CardRenderer } from "../stylepacks/CardRenderer";
 import { InspectorDrawer } from "./InspectorDrawer";
 import { Modals } from "./Modals";
+import { MomentsFeed } from "./MomentsFeed";
 
 interface ChatWorkspaceProps {
   snap: ChatSnapshot;
@@ -21,16 +24,20 @@ function formatTime(ms: number): string {
 
 export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) {
   const [draft, setDraft] = useState("");
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const activeServer = snap.servers.find((s) => s.serverId === snap.activeServerId);
   const serverChannels = snap.channels.filter((c) => c.serverId === snap.activeServerId);
-  const activeChannel = serverChannels.find((c) => c.channelId === snap.activeChannelId);
+  const activeChannel = snap.activeView === "moments" ? undefined : serverChannels.find((c) => c.channelId === snap.activeChannelId);
   const activeKey = activeChannel ? channelKey(activeChannel.serverId, activeChannel.channelId) : "";
   const messages = activeKey ? snap.messagesByChannel[activeKey] ?? [] : [];
   const members = activeKey ? snap.membersByChannel[activeKey] ?? [] : [];
+  const staged = activeChannel ? snap.pendingAttachments.filter((a) => a.channelId === activeChannel.channelId) : [];
 
   const isDM = activeChannel?.kind === "dm";
+  const isPersonal = activeChannel?.kind === "personal";
   const dmDowngraded = Boolean(isDM && activeServer?.policy && !activeServer.policy.dm_e2ee);
   const dmE2EE = Boolean(isDM && !dmDowngraded);
 
@@ -54,7 +61,7 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
 
   const handleSend = async () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!text && staged.length === 0) return;
     setDraft("");
     try {
       await chatStore.sendMessage(text);
@@ -66,13 +73,14 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
 
   const handleUpload = async (file: File | undefined) => {
     if (!file) return;
+    setUploading(true);
     try {
-      const res = await chatStore.uploadAttachment(file);
-      if (res) {
-        chatStore.showToast(t("chat.imageUploaded", { id: res.objectId.slice(0, 10) }));
-      }
+      await chatStore.stageAttachment(file);
     } catch (err) {
       chatStore.showError(err);
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
     }
   };
 
@@ -132,6 +140,15 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
         </div>
 
         <div className="app-sidebar-scroll">
+          <div>
+            <button
+              type="button"
+              className={`app-nav-item ${snap.activeView === "moments" ? "app-nav-item-active" : ""}`}
+              onClick={() => void chatStore.openMoments()}
+            >
+              <span className="app-nav-name">{t("nav.moments")}</span>
+            </button>
+          </div>
           {grouped.length === 0 ? (
             <div style={{ padding: "20px 10px", fontSize: 12.5, color: "var(--rsr-text-muted)" }}>
               {t("nav.noChannels")}
@@ -144,7 +161,7 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
                   <button
                     key={ch.channelId}
                     type="button"
-                    className={`app-nav-item ${ch.channelId === snap.activeChannelId ? "app-nav-item-active" : ""}`}
+                    className={`app-nav-item ${snap.activeView === "channel" && ch.channelId === snap.activeChannelId ? "app-nav-item-active" : ""}`}
                     onClick={() => void chatStore.selectChannel(ch.serverId, ch.channelId)}
                   >
                     <span className="app-nav-name">
@@ -182,7 +199,11 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
               {t("common.back")}
             </button>
             <h1 className="app-header-title">
-              {activeChannel ? `${activeChannel.kind === "dm" ? "" : "# "}${activeChannel.title || activeChannel.slug}` : t("brand.name")}
+              {snap.activeView === "moments"
+                ? t("moments.title")
+                : activeChannel
+                  ? `${activeChannel.kind === "dm" ? "" : "# "}${activeChannel.title || activeChannel.slug}`
+                  : t("brand.name")}
             </h1>
             {dmE2EE && <span className="app-header-lock">E2EE</span>}
           </div>
@@ -240,7 +261,9 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
           </div>
         )}
 
-        {!activeChannel ? (
+        {snap.activeView === "moments" || isPersonal ? (
+          <MomentsFeed snap={snap} singleChannel={isPersonal ? activeChannel : undefined} t={t} />
+        ) : !activeChannel ? (
           <div className="app-empty">
             <Logo size={48} />
             <strong style={{ color: "var(--rsr-text-primary)" }}>{t("chat.emptyTitle")}</strong>
@@ -304,7 +327,24 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
                                   {leafName(replyTarget.senderLeaf)}: {replyTarget.text.slice(0, 60)}
                                 </div>
                               )}
-                              <MarkdownText text={msg.text} />
+                              {msg.text && <MarkdownText text={msg.text} />}
+                              {msg.attachmentIds && msg.attachmentIds.length > 0 && (
+                                <div className="app-bubble-media">
+                                  {msg.attachmentIds.map((oid) => {
+                                    const url = chatStore.mediaDownloadURL(msg.serverId, msg.channelId, oid, activeChannel.leafPub);
+                                    return (
+                                      <img
+                                        key={oid}
+                                        src={url}
+                                        alt={t("chat.imageAlt")}
+                                        className="app-bubble-img"
+                                        loading="lazy"
+                                        onClick={() => setLightboxSrc(url)}
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -352,6 +392,23 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
                   </div>
                 )}
 
+                {staged.length > 0 && (
+                  <div className="app-staged-grid">
+                    {staged.map((att) => (
+                      <div key={att.objectId} className="app-staged-item">
+                        <img src={att.previewUrl} alt={t("chat.imageAlt")} className="app-staged-img" />
+                        <button
+                          type="button"
+                          className="app-staged-remove"
+                          onClick={() => chatStore.removePendingAttachment(att.objectId)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <textarea
                   className="app-composer-input"
                   value={draft}
@@ -367,18 +424,21 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
 
                 <div className="app-composer-bar">
                   <div className="app-composer-tools">
-                    <select
-                      className="app-persona-select"
+                    <CustomSelect
+                      variant="pill"
+                      placement="up"
                       value={snap.activeLeafPub}
-                      onChange={(e) => chatStore.setActiveLeaf(e.target.value)}
+                      options={snap.leaves.map((l) => {
+                        const joined = members.some((m) => m.leafPub === l.leafPub);
+                        return {
+                          value: l.leafPub,
+                          label: l.displayName,
+                          meta: activeChannel?.kind === "public" && !joined ? t("chat.personaUnjoined") : undefined,
+                        };
+                      })}
+                      onChange={chatStore.setActiveLeaf}
                       title={t("wb.composer.switchTitle")}
-                    >
-                      {snap.leaves.map((l) => (
-                        <option key={l.leafPub} value={l.leafPub}>
-                          {l.displayName}
-                        </option>
-                      ))}
-                    </select>
+                    />
                     <input
                       ref={fileRef}
                       type="file"
@@ -386,8 +446,8 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
                       style={{ display: "none" }}
                       onChange={(e) => void handleUpload(e.target.files?.[0])}
                     />
-                    <button type="button" className="rsr-btn app-btn-sm" onClick={() => fileRef.current?.click()}>
-                      {t("chat.attach")}
+                    <button type="button" className="rsr-btn app-btn-sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                      {uploading ? t("chat.uploading") : t("chat.attach")}
                     </button>
                     {!isDM && (
                       <button
@@ -399,7 +459,7 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
                       </button>
                     )}
                   </div>
-                  <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!draft.trim()} onClick={() => void handleSend()}>
+                  <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!draft.trim() && staged.length === 0} onClick={() => void handleSend()}>
                     {t("chat.send")}
                   </button>
                 </div>
@@ -411,6 +471,12 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
 
       <InspectorDrawer snap={snap} server={activeServer} channel={activeChannel} members={members} t={t} />
       <Modals snap={snap} t={t} />
+      <Lightbox
+        src={lightboxSrc}
+        alt={t("chat.imageAlt")}
+        closeLabel={t("common.close")}
+        onClose={() => setLightboxSrc(null)}
+      />
       {snap.toast && <div className="app-toast">{snap.toast}</div>}
     </div>
   );

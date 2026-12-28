@@ -140,6 +140,13 @@ export interface LANPairingSession {
   expiresAtMs: number;
 }
 
+export interface PendingAttachment {
+  objectId: string;
+  previewUrl: string;
+  contentType: string;
+  channelId: string;
+}
+
 export interface ChatSnapshot {
   initialized: boolean;
   loading: boolean;
@@ -161,12 +168,14 @@ export interface ChatSnapshot {
   lanPeers: PairedPeerView[];
   lanPairing: LANPairingSession | null;
   pendingDMRequests: PendingDMRequest[];
+  pendingAttachments: PendingAttachment[];
   stylePacks: InstalledStylePack[];
   styleSlotPrefs: Record<string, string>;
   resolvedStyle: ResolvedStyleState;
   activeServerId: string;
   activeChannelId: string;
   activeLeafPub: string;
+  activeView: "channel" | "moments";
   mobileView: "list" | "chat";
   inspectorOpen: boolean;
   activeModal: ModalName;
@@ -300,12 +309,14 @@ class ChatStore {
       lanPeers: [],
       lanPairing: null,
       pendingDMRequests: [],
+      pendingAttachments: [],
       stylePacks: BUILTIN_STYLE_PACKS,
       styleSlotPrefs: {},
       resolvedStyle: initialResolved,
       activeServerId: "",
       activeChannelId: "",
       activeLeafPub: "",
+      activeView: "channel",
       mobileView: "list",
       inspectorOpen: false,
       activeModal: null,
@@ -659,12 +670,108 @@ class ChatStore {
       activeServerId: serverId,
       activeChannelId: channelId,
       activeLeafPub: ch?.leafPub || this.state.activeLeafPub,
+      activeView: "channel",
       mobileView: "chat",
       replyTo: null,
       directedTargetLeaf: "",
       allowPlaintextDM: false,
     });
     await this.loadChannelData(serverId, channelId);
+  };
+
+  openMoments = async () => {
+    this.emit({
+      activeView: "moments",
+      mobileView: "chat",
+      inspectorOpen: false,
+      replyTo: null,
+      directedTargetLeaf: "",
+    });
+    const personal = this.state.channels.filter((c) => c.serverId === this.state.activeServerId && c.kind === "personal");
+    await Promise.all(personal.map((ch) => this.loadChannelData(ch.serverId, ch.channelId)));
+  };
+
+  mediaDownloadURL = (serverId: string, channelId: string, objectId: string, viewerLeaf: string) => {
+    const tok = getStoredLeafToken();
+    const params = new URLSearchParams({
+      serverId,
+      channelId,
+      objectId,
+      viewerLeaf,
+    });
+    if (tok) params.set("token", tok);
+    return `/api/media/download?${params.toString()}`;
+  };
+
+  stageAttachment = async (file: File, targetChannelId?: string) => {
+    const chId = targetChannelId || this.state.activeChannelId;
+    const { activeServerId, activeLeafPub, channels } = this.state;
+    if (!activeServerId || !chId || !activeLeafPub) return null;
+    const ch = channels.find((c) => c.serverId === activeServerId && c.channelId === chId);
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const res = await apiJSON<{ objectId: string; sizeBytes: number; fileKey?: string }>("/api/media/upload", {
+      method: "POST",
+      body: JSON.stringify({
+        serverId: activeServerId,
+        channelId: chId,
+        uploaderLeaf: activeLeafPub,
+        contentType: file.type || "application/octet-stream",
+        dataBase64: btoa(bin),
+        encrypt: ch?.kind === "dm",
+      }),
+    });
+    const previewUrl = URL.createObjectURL(file);
+    const item: PendingAttachment = {
+      objectId: res.objectId,
+      previewUrl,
+      contentType: file.type || "application/octet-stream",
+      channelId: chId,
+    };
+    this.emit({ pendingAttachments: [...this.state.pendingAttachments, item] });
+    return item;
+  };
+
+  removePendingAttachment = (objectId: string) => {
+    const target = this.state.pendingAttachments.find((a) => a.objectId === objectId);
+    if (target) URL.revokeObjectURL(target.previewUrl);
+    this.emit({
+      pendingAttachments: this.state.pendingAttachments.filter((a) => a.objectId !== objectId),
+    });
+  };
+
+  clearPendingAttachments = (channelId?: string) => {
+    const keep: PendingAttachment[] = [];
+    for (const a of this.state.pendingAttachments) {
+      if (!channelId || a.channelId === channelId) {
+        URL.revokeObjectURL(a.previewUrl);
+      } else {
+        keep.push(a);
+      }
+    }
+    this.emit({ pendingAttachments: keep });
+  };
+
+  private ensurePublicMember = async (ch: ChannelView, leafPub: string) => {
+    if (ch.kind !== "public") return;
+    const key = channelKey(ch.serverId, ch.channelId);
+    const members = this.state.membersByChannel[key] ?? [];
+    if (members.some((m) => m.leafPub === leafPub)) return;
+    await apiJSON("/api/channels/join", {
+      method: "POST",
+      body: JSON.stringify({
+        serverId: ch.serverId,
+        leafPub,
+        channelId: ch.channelId,
+        hostServer: ch.hostServer,
+        slug: ch.slug,
+        kind: ch.kind,
+        title: ch.title,
+      }),
+    }).catch(() => undefined);
+    await this.loadChannelData(ch.serverId, ch.channelId);
   };
 
   loadChannelData = async (serverId: string, channelId: string) => {
@@ -795,17 +902,23 @@ class ChatStore {
     return res;
   };
 
-  sendMessage = async (text: string) => {
-    const { activeServerId, activeChannelId, activeLeafPub, channels, replyTo, directedTargetLeaf, allowPlaintextDM } = this.state;
-    if (!activeServerId || !activeChannelId || !activeLeafPub || !text.trim()) return;
-    const ch = channels.find((c) => c.serverId === activeServerId && c.channelId === activeChannelId);
+  sendMessage = async (text: string, targetChannelId?: string) => {
+    const { activeServerId, activeLeafPub, channels, replyTo, directedTargetLeaf, allowPlaintextDM, pendingAttachments } = this.state;
+    const channelId = targetChannelId || this.state.activeChannelId;
+    if (!activeServerId || !channelId || !activeLeafPub) return;
+    const staged = pendingAttachments.filter((a) => a.channelId === channelId);
+    if (!text.trim() && staged.length === 0) return;
+    const ch = channels.find((c) => c.serverId === activeServerId && c.channelId === channelId);
+    if (ch && ch.kind === "public") {
+      await this.ensurePublicMember(ch, activeLeafPub);
+    }
     let sent: MessageView;
     if (ch?.kind === "dm") {
       sent = await apiJSON<MessageView>("/api/dm/send", {
         method: "POST",
         body: JSON.stringify({
           serverId: activeServerId,
-          channelId: activeChannelId,
+          channelId,
           senderLeaf: activeLeafPub,
           text,
           allowPlaintextIfForbidden: allowPlaintextDM,
@@ -816,16 +929,38 @@ class ChatStore {
         method: "POST",
         body: JSON.stringify({
           serverId: activeServerId,
-          channelId: activeChannelId,
+          channelId,
           senderLeaf: activeLeafPub,
           targetLeaf: directedTargetLeaf,
           text,
           replyTo: replyTo?.messageId ?? "",
+          attachmentIds: staged.map((a) => a.objectId),
         }),
       });
     }
     this.appendMessage(sent);
+    this.clearPendingAttachments(channelId);
     this.emit({ replyTo: null, directedTargetLeaf: "" });
+  };
+
+  sendComment = async (serverId: string, channelId: string, replyToMessageId: string, text: string) => {
+    const { activeLeafPub, channels } = this.state;
+    if (!activeLeafPub || !text.trim()) return;
+    const ch = channels.find((c) => c.serverId === serverId && c.channelId === channelId);
+    if (ch && ch.kind === "public") {
+      await this.ensurePublicMember(ch, activeLeafPub);
+    }
+    const sent = await apiJSON<MessageView>("/api/channels/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        serverId,
+        channelId,
+        senderLeaf: activeLeafPub,
+        text: text.trim(),
+        replyTo: replyToMessageId,
+      }),
+    });
+    this.appendMessage(sent);
   };
 
   retractMessage = async (msg: MessageView) => {
