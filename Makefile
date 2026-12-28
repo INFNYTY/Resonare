@@ -1,4 +1,6 @@
-.PHONY: test web-build admin-web-build sync-admin-web server-build leaf-build build-all sync-mygo-web mygo-build-linux mygo-build-windows mygo-doctor
+.PHONY: test web-build admin-web-build sync-admin-web server-build leaf-build tui-build build-all sync-mygo-web mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote mygo-build-android android-install-win mygo-doctor
+
+WIN_ADB ?= /mnt/c/Users/MRINF/AppData/Local/Android/Sdk/platform-tools/adb.exe
 
 test:
 	go test -v ./...
@@ -19,17 +21,32 @@ server-build: sync-admin-web
 leaf-build: web-build
 	go build -o build/resonare-leaf ./cmd/resonare-leaf
 
-build-all: server-build leaf-build
+tui-build:
+	go build -o build/resonare-tui ./cmd/resonare-tui
+
+build-all: server-build leaf-build tui-build
 
 sync-mygo-web: web-build
 	rm -rf apps/mygo-app/webdist/*
 	cp -r apps/web/dist/* apps/mygo-app/webdist/
 
 mygo-build-linux: sync-mygo-web
-	cd apps/mygo-app && CGO_ENABLED=0 go build -o ../../build/resonare-poc-linux .
+	cd apps/mygo-app && CGO_ENABLED=0 go build -o ../../build/resonare-desktop-linux .
+
+mygo-build-linux-remote: sync-mygo-web
+	cd apps/mygo-app && CGO_ENABLED=0 go build -tags remote -o ../../build/resonare-remote-linux .
 
 mygo-build-windows: sync-mygo-web
-	cd apps/mygo-app && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../../build/resonare-poc-windows.exe .
+	cd apps/mygo-app && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../../build/resonare-desktop-windows.exe .
+
+mygo-build-windows-remote: sync-mygo-web
+	cd apps/mygo-app && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags remote -o ../../build/resonare-remote-windows.exe .
+
+mygo-build-android: sync-mygo-web
+	cd apps/mygo-app && go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.17 build -platform android
+
+android-install-win:
+	"$(WIN_ADB)" install -r apps/mygo-app/build/android/Resonare.apk
 
 mygo-doctor:
 	cd apps/mygo-app && go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.17 doctor
