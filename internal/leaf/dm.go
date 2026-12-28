@@ -265,4 +265,27 @@ func (s *Service) DMKeyPresent(ctx context.Context, serverID string, channelID [
 	return err == nil && len(row.SealedKey) > 0
 }
 
+func (s *Service) ListDMs(ctx context.Context) ([]DMView, error) {
+	rows, err := s.store.listDMKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DMView, 0, len(rows))
+	for _, r := range rows {
+		var agree string
+		if len(r.PeerAgreePub) > 0 {
+			agree = hex.EncodeToString(r.PeerAgreePub)
+		}
+		out = append(out, DMView{
+			ServerID:     r.ServerID,
+			ChannelID:    hex.EncodeToString(r.ChannelID[:]),
+			PeerLeaf:     hex.EncodeToString(r.PeerLeaf),
+			PeerAgreePub: agree,
+			State:        r.State,
+			HasKey:       len(r.SealedKey) > 0,
+		})
+	}
+	return out, nil
+}
+
 var _ = ed25519.PublicKeySize

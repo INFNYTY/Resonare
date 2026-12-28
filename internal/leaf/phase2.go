@@ -305,3 +305,77 @@ func (s *Service) ListContacts(ctx context.Context) ([]ContactView, error) {
 	}
 	return out, nil
 }
+
+func (s *Service) ExportContactCardForServer(ctx context.Context, serverID string, leafPub []byte, note string) (string, error) {
+	raw, err := s.store.getLeafRegistration(ctx, serverID, leafPub)
+	var cosigned protocol.CosignedObject
+	if err == nil {
+		if err := protocol.UnmarshalCBOR(raw, &cosigned); err != nil {
+			return "", err
+		}
+		return s.ExportContactCard(ctx, &cosigned, leafPub, note)
+	}
+	reg, err := s.RegisterLeafOnServer(ctx, serverID, leafPub)
+	if err != nil {
+		return "", err
+	}
+	return s.ExportContactCard(ctx, reg, leafPub, note)
+}
+
+func (s *Service) ListMutedLeaves(ctx context.Context) ([]string, error) {
+	rows, err := s.store.listLeafMutes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows))
+	for _, pub := range rows {
+		out = append(out, hex.EncodeToString(pub))
+	}
+	return out, nil
+}
+
+func (s *Service) ListStylePacks(ctx context.Context) ([]StylePackView, error) {
+	rows, err := s.store.listStylePacks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]StylePackView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, StylePackView{
+			PackID:       r.PackID,
+			Enabled:      r.Enabled,
+			Priority:     r.Priority,
+			ManifestJSON: r.ManifestJSON,
+			UpdatedMs:    r.UpdatedMs,
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) UpsertStylePack(ctx context.Context, v StylePackView) error {
+	if v.PackID == "" || v.ManifestJSON == "" {
+		return ErrInvalidConfig
+	}
+	return s.store.upsertStylePack(ctx, StylePackRow{
+		PackID:       v.PackID,
+		Enabled:      v.Enabled,
+		Priority:     v.Priority,
+		ManifestJSON: v.ManifestJSON,
+		UpdatedMs:    s.clock().UnixMilli(),
+	})
+}
+
+func (s *Service) DeleteStylePack(ctx context.Context, packID string) error {
+	return s.store.deleteStylePack(ctx, packID)
+}
+
+func (s *Service) GetStyleSlotPrefs(ctx context.Context) (map[string]string, error) {
+	return s.store.listStyleSlotPrefs(ctx)
+}
+
+func (s *Service) SetStyleSlotPref(ctx context.Context, slot, packID string) error {
+	if slot == "" {
+		return ErrInvalidConfig
+	}
+	return s.store.setStyleSlotPref(ctx, slot, packID)
+}

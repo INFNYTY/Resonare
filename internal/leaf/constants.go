@@ -23,6 +23,11 @@ const (
 	VaultLeafAgreeAAD     = "resonare-leaf-agree-key"
 	VaultDMKeyAAD         = "resonare-dm-key"
 
+	BackupMagic         = "RSONEXP2"
+	BackupFormatVersion = uint16(2)
+	BackupKDFName       = "argon2id-v1"
+	BackupCipherName    = "xchacha20-poly1305"
+
 	SyncBridgeSalt    = "resonare/sync-bridge/v2"
 	SyncBridgeKeyInfo = "sync-bridge-aead-key"
 
@@ -36,24 +41,50 @@ const (
 	EventAdminAlert   = "channel.admin_alert"
 	EventRetracted    = "message.retracted"
 
-	PathAPIHealth          = "/api/health"
-	PathAPIWS              = "/api/ws"
-	PathAPIRoots           = "/api/roots"
-	PathAPILeaves          = "/api/leaves"
-	PathAPIServers         = "/api/servers"
-	PathAPIServersInvite   = "/api/servers/invite"
-	PathAPIChannels        = "/api/channels"
-	PathAPIChannelsResolve = "/api/channels/resolve"
-	PathAPIChannelsJoin    = "/api/channels/join"
-	PathAPIChannelsMsgs    = "/api/channels/messages"
-	PathAPIChannelsSync    = "/api/channels/sync"
-	PathAPIContacts        = "/api/contacts"
-	PathAPIMutes           = "/api/mutes"
-	PathAPIBlocks          = "/api/blocks"
-	PathAPIDM              = "/api/dm"
-	PathAPIPresence        = "/api/presence"
-	PathAPIRetract         = "/api/messages/retract"
-	PathAPIMedia           = "/api/media"
+	PathAPIHealth            = "/api/health"
+	PathAPIWS                = "/api/ws"
+	PathAPIRoots             = "/api/roots"
+	PathAPILeaves            = "/api/leaves"
+	PathAPILeavesRegister    = "/api/leaves/register"
+	PathAPILeavesProfile     = "/api/leaves/profile"
+	PathAPIServers           = "/api/servers"
+	PathAPIServersInvite     = "/api/servers/invite"
+	PathAPIServersConnect    = "/api/servers/connect"
+	PathAPIServersDisconnect = "/api/servers/disconnect"
+	PathAPIChannels          = "/api/channels"
+	PathAPIChannelsResolve   = "/api/channels/resolve"
+	PathAPIChannelsJoin      = "/api/channels/join"
+	PathAPIChannelsLeave     = "/api/channels/leave"
+	PathAPIChannelsMembers   = "/api/channels/members"
+	PathAPIChannelsRole      = "/api/channels/role"
+	PathAPIChannelsBan       = "/api/channels/ban"
+	PathAPIChannelsMsgs      = "/api/channels/messages"
+	PathAPIChannelsCards     = "/api/channels/cards"
+	PathAPIChannelsSync      = "/api/channels/sync"
+	PathAPIChannelsSyncOffer = "/api/channels/sync/offer"
+	PathAPIChannelsSyncAcc   = "/api/channels/sync/accept"
+	PathAPIContacts          = "/api/contacts"
+	PathAPIContactsExport    = "/api/contacts/export"
+	PathAPIContactsImport    = "/api/contacts/import"
+	PathAPIMutes             = "/api/mutes"
+	PathAPIBlocks            = "/api/blocks"
+	PathAPIDM                = "/api/dm"
+	PathAPIDMRequest         = "/api/dm/request"
+	PathAPIDMAccept          = "/api/dm/accept"
+	PathAPIDMReject          = "/api/dm/reject"
+	PathAPIDMDestroy         = "/api/dm/destroy"
+	PathAPIDMSend            = "/api/dm/send"
+	PathAPIPresence          = "/api/presence"
+	PathAPIPresenceQuery     = "/api/presence/query"
+	PathAPIRetract           = "/api/messages/retract"
+	PathAPIMedia             = "/api/media"
+	PathAPIMediaUpload       = "/api/media/upload"
+	PathAPIMediaDownload     = "/api/media/download"
+	PathAPIStylePacks        = "/api/style-packs"
+	PathAPIStyleSlots        = "/api/style-slots"
+	PathAPIExportBackup      = "/api/export/backup"
+	PathAPIImportBackup      = "/api/import/backup"
+	PathAPIExportArchive     = "/api/export/archive"
 )
 
 var (
@@ -63,6 +94,7 @@ var (
 	ErrNotConnected         = errors.New("leaf: server not connected")
 	ErrNotFound             = errors.New("leaf: not found")
 	ErrInvalidConfig        = errors.New("leaf: invalid config")
+	ErrInvalidBackup        = errors.New("leaf: invalid backup container")
 	ErrE2EEForbiddenByPolicy = errors.New("leaf: dm e2ee disabled by server policy")
 	ErrSyncOfferExpired     = errors.New("leaf: sync offer expired")
 )

@@ -191,6 +191,24 @@ func (s *localStore) migrate(ctx context.Context) error {
 			leaf_pub BLOB PRIMARY KEY,
 			created_ms INTEGER NOT NULL
 		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS leaf_registrations (
+			server_id TEXT NOT NULL,
+			leaf_pub BLOB NOT NULL,
+			cosigned_bytes BLOB NOT NULL,
+			updated_ms INTEGER NOT NULL,
+			PRIMARY KEY (server_id, leaf_pub)
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS style_packs (
+			pack_id TEXT PRIMARY KEY,
+			enabled INTEGER NOT NULL,
+			priority INTEGER NOT NULL,
+			manifest_json TEXT NOT NULL,
+			updated_ms INTEGER NOT NULL
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS style_slot_prefs (
+			slot TEXT PRIMARY KEY,
+			pack_id TEXT NOT NULL
+		) STRICT`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -494,6 +512,33 @@ func (s *localStore) markMessageRetracted(ctx context.Context, serverID string, 
 	return err
 }
 
+func (s *localStore) listAllMessages(ctx context.Context) ([]MessageRow, error) {
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT server_id, channel_id, message_id, channel_seq, server_time_ms, sender_leaf, target_leaf, kind, text, raw_signed, retracted
+		 FROM messages ORDER BY server_id ASC, channel_id ASC, channel_seq ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []MessageRow
+	for rows.Next() {
+		var m MessageRow
+		var chRaw, msgRaw []byte
+		var seq, retracted int64
+		if err := rows.Scan(&m.ServerID, &chRaw, &msgRaw, &seq, &m.ServerTimeMs, &m.SenderLeaf, &m.TargetLeaf, &m.Kind, &m.Text, &m.RawSigned, &retracted); err != nil {
+			return nil, err
+		}
+		copy(m.ChannelID[:], chRaw)
+		copy(m.MessageID[:], msgRaw)
+		m.ChannelSeq = uint64(seq)
+		m.Retracted = retracted != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (s *localStore) upsertDMKey(ctx context.Context, row DMKeyRow) error {
 	_, err := s.db.ExecContext(
 		ctx,
@@ -597,4 +642,154 @@ func (s *localStore) isLeafMuted(ctx context.Context, leafPub []byte) (bool, err
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func (s *localStore) listLeafMutes(ctx context.Context) ([][]byte, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT leaf_pub FROM leaf_mutes ORDER BY created_ms ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out [][]byte
+	for rows.Next() {
+		var pub []byte
+		if err := rows.Scan(&pub); err != nil {
+			return nil, err
+		}
+		out = append(out, pub)
+	}
+	return out, rows.Err()
+}
+
+func (s *localStore) deleteChannel(ctx context.Context, serverID string, channelID [16]byte) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM channels WHERE server_id = ? AND channel_id = ?`, serverID, channelID[:])
+	return err
+}
+
+func (s *localStore) listDMKeys(ctx context.Context) ([]DMKeyRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT server_id, channel_id, sealed_key, peer_leaf, peer_agree_pub, state FROM dm_keys`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []DMKeyRow
+	for rows.Next() {
+		var row DMKeyRow
+		var rawCh []byte
+		if err := rows.Scan(&row.ServerID, &rawCh, &row.SealedKey, &row.PeerLeaf, &row.PeerAgreePub, &row.State); err != nil {
+			return nil, err
+		}
+		copy(row.ChannelID[:], rawCh)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (s *localStore) upsertLeafRegistration(ctx context.Context, serverID string, leafPub, cosignedBytes []byte, updatedMs int64) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO leaf_registrations (server_id, leaf_pub, cosigned_bytes, updated_ms)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT (server_id, leaf_pub) DO UPDATE SET
+		   cosigned_bytes = EXCLUDED.cosigned_bytes,
+		   updated_ms = EXCLUDED.updated_ms`,
+		serverID, leafPub, cosignedBytes, updatedMs,
+	)
+	return err
+}
+
+func (s *localStore) getLeafRegistration(ctx context.Context, serverID string, leafPub []byte) ([]byte, error) {
+	var raw []byte
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT cosigned_bytes FROM leaf_registrations WHERE server_id = ? AND leaf_pub = ?`,
+		serverID, leafPub,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return raw, err
+}
+
+type StylePackRow struct {
+	PackID       string
+	Enabled      bool
+	Priority     int
+	ManifestJSON string
+	UpdatedMs    int64
+}
+
+func (s *localStore) upsertStylePack(ctx context.Context, row StylePackRow) error {
+	enabled := int64(0)
+	if row.Enabled {
+		enabled = 1
+	}
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO style_packs (pack_id, enabled, priority, manifest_json, updated_ms)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (pack_id) DO UPDATE SET
+		   enabled = EXCLUDED.enabled,
+		   priority = EXCLUDED.priority,
+		   manifest_json = EXCLUDED.manifest_json,
+		   updated_ms = EXCLUDED.updated_ms`,
+		row.PackID, enabled, int64(row.Priority), row.ManifestJSON, row.UpdatedMs,
+	)
+	return err
+}
+
+func (s *localStore) deleteStylePack(ctx context.Context, packID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM style_packs WHERE pack_id = ?`, packID)
+	return err
+}
+
+func (s *localStore) listStylePacks(ctx context.Context) ([]StylePackRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT pack_id, enabled, priority, manifest_json, updated_ms FROM style_packs ORDER BY priority DESC, pack_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []StylePackRow
+	for rows.Next() {
+		var r StylePackRow
+		var enabled, priority int64
+		if err := rows.Scan(&r.PackID, &enabled, &priority, &r.ManifestJSON, &r.UpdatedMs); err != nil {
+			return nil, err
+		}
+		r.Enabled = enabled != 0
+		r.Priority = int(priority)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *localStore) setStyleSlotPref(ctx context.Context, slot, packID string) error {
+	if packID == "" {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM style_slot_prefs WHERE slot = ?`, slot)
+		return err
+	}
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO style_slot_prefs (slot, pack_id) VALUES (?, ?)
+		 ON CONFLICT (slot) DO UPDATE SET pack_id = EXCLUDED.pack_id`,
+		slot, packID,
+	)
+	return err
+}
+
+func (s *localStore) listStyleSlotPrefs(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT slot, pack_id FROM style_slot_prefs`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]string)
+	for rows.Next() {
+		var slot, packID string
+		if err := rows.Scan(&slot, &packID); err != nil {
+			return nil, err
+		}
+		out[slot] = packID
+	}
+	return out, rows.Err()
 }

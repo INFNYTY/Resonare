@@ -8,16 +8,40 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/INFNYTY/resonare/internal/leaf"
 )
 
+func staticWebHandler(webDir string, apiHandler http.Handler) http.Handler {
+	absDir, err := filepath.Abs(webDir)
+	if err != nil {
+		return apiHandler
+	}
+	fsrv := http.FileServer(http.Dir(absDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			apiHandler.ServeHTTP(w, r)
+			return
+		}
+		clean := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
+		target := filepath.Join(absDir, clean)
+		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			fsrv.ServeHTTP(w, r)
+			return
+		}
+		http.ServeFile(w, r, filepath.Join(absDir, "index.html"))
+	})
+}
+
 func main() {
 	addr := flag.String("addr", leaf.DefaultListenAddr, "Leaf API listen address")
 	dataDir := flag.String("data-dir", "./leaf-data", "local data directory")
 	passphrase := flag.String("passphrase", "", "vault passphrase (when RESONARE_LEAF_KEY is unset)")
+	webDir := flag.String("web-dir", os.Getenv("RESONARE_WEB_DIR"), "optional static web client directory")
 	flag.Parse()
 
 	var masterKey []byte
@@ -42,9 +66,14 @@ func main() {
 	}
 	defer svc.Close()
 
+	handler := svc.Handler()
+	if *webDir != "" {
+		handler = staticWebHandler(*webDir, handler)
+	}
+
 	httpSrv := &http.Server{
 		Addr:              *addr,
-		Handler:           svc.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -54,7 +83,7 @@ func main() {
 		_ = httpSrv.Shutdown(shCtx)
 	}()
 
-	log.Printf("resonare-leaf listening on %s (data=%s)", *addr, *dataDir)
+	log.Printf("resonare-leaf listening on %s (data=%s, web=%s)", *addr, *dataDir, *webDir)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("serve: %v", err)
 	}

@@ -43,12 +43,53 @@ type LeafView struct {
 }
 
 type ServerView struct {
-	ServerID   string `json:"serverId"`
-	ServerPub  string `json:"serverPub"`
-	HostServer string `json:"hostServer"`
-	WSURL      string `json:"wsUrl"`
-	RootPub    string `json:"rootPub"`
-	Connected  bool   `json:"connected"`
+	ServerID   string                        `json:"serverId"`
+	ServerPub  string                        `json:"serverPub"`
+	HostServer string                        `json:"hostServer"`
+	WSURL      string                        `json:"wsUrl"`
+	RootPub    string                        `json:"rootPub"`
+	Connected  bool                          `json:"connected"`
+	Policy     *protocol.ServerPolicyPayload `json:"policy,omitempty"`
+}
+
+type MemberView struct {
+	LeafPub string `json:"leafPub"`
+	Role    string `json:"role"`
+}
+
+type CardView struct {
+	CardType     string         `json:"cardType"`
+	Version      uint16         `json:"version"`
+	Data         map[string]any `json:"data,omitempty"`
+	FallbackText string         `json:"fallbackText"`
+}
+
+type DMView struct {
+	ServerID     string `json:"serverId"`
+	ChannelID    string `json:"channelId"`
+	PeerLeaf     string `json:"peerLeaf"`
+	PeerAgreePub string `json:"peerAgreePub,omitempty"`
+	State        string `json:"state"`
+	HasKey       bool   `json:"hasKey"`
+}
+
+type StylePackView struct {
+	PackID       string `json:"packId"`
+	Enabled      bool   `json:"enabled"`
+	Priority     int    `json:"priority"`
+	ManifestJSON string `json:"manifestJson"`
+	UpdatedMs    int64  `json:"updatedMs"`
+}
+
+type SendMessageOptions struct {
+	ServerID      string
+	ChannelID     [16]byte
+	SenderLeaf    []byte
+	TargetLeaf    []byte
+	Text          string
+	ReplyTo       []byte
+	Mentions      [][]byte
+	AttachmentIDs [][16]byte
 }
 
 type ChannelView struct {
@@ -63,16 +104,21 @@ type ChannelView struct {
 }
 
 type MessageView struct {
-	ServerID     string `json:"serverId"`
-	ChannelID    string `json:"channelId"`
-	MessageID    string `json:"messageId"`
-	ChannelSeq   uint64 `json:"channelSeq"`
-	ServerTimeMs int64  `json:"serverTimeMs"`
-	SenderLeaf   string `json:"senderLeaf"`
-	TargetLeaf   string `json:"targetLeaf,omitempty"`
-	Kind         string `json:"kind"`
-	Text         string `json:"text"`
-	Retracted    bool   `json:"retracted,omitempty"`
+	ServerID      string    `json:"serverId"`
+	ChannelID     string    `json:"channelId"`
+	MessageID     string    `json:"messageId"`
+	ChannelSeq    uint64    `json:"channelSeq"`
+	ServerTimeMs  int64     `json:"serverTimeMs"`
+	SenderLeaf    string    `json:"senderLeaf"`
+	TargetLeaf    string    `json:"targetLeaf,omitempty"`
+	Kind          string    `json:"kind"`
+	Text          string    `json:"text"`
+	Retracted     bool      `json:"retracted,omitempty"`
+	Encrypted     bool      `json:"encrypted,omitempty"`
+	ReplyTo       string    `json:"replyTo,omitempty"`
+	Mentions      []string  `json:"mentions,omitempty"`
+	AttachmentIDs []string  `json:"attachmentIds,omitempty"`
+	Card          *CardView `json:"card,omitempty"`
 }
 
 type Service struct {
@@ -86,8 +132,9 @@ type Service struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu    sync.RWMutex
-	conns map[string]*ServerConn
+	mu      sync.RWMutex
+	conns   map[string]*ServerConn
+	members map[string][]MemberView
 }
 
 func Open(ctx context.Context, cfg Config) (*Service, error) {
@@ -185,6 +232,7 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 		ctx:     runCtx,
 		cancel:  cancel,
 		conns:   make(map[string]*ServerConn),
+		members: make(map[string][]MemberView),
 	}, nil
 }
 
@@ -639,6 +687,9 @@ func (s *Service) RegisterLeafOnServer(ctx context.Context, serverID string, lea
 	if err := protocol.VerifyCosigned(&cosigned, protocol.SignKindLeafIdentity, ed25519.PublicKey(srvRow.ServerPub)); err != nil {
 		return nil, err
 	}
+	if raw, err := protocol.MarshalCBOR(&cosigned); err == nil {
+		_ = s.store.upsertLeafRegistration(ctx, serverID, leafPub, raw, s.clock().UnixMilli())
+	}
 	return &cosigned, nil
 }
 
@@ -733,12 +784,39 @@ func (s *Service) JoinChannel(ctx context.Context, serverID string, leafPub []by
 	return res.JoinedSeq, nil
 }
 
+func (s *Service) LeaveChannel(ctx context.Context, serverID string, channelID [16]byte, leafPub []byte) error {
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodChannelLeave, protocol.ChannelLeaveParams{
+		ChannelID: channelID,
+		LeafPub:   leafPub,
+	}, nil); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.members, memberCacheKey(serverID, channelID))
+	s.mu.Unlock()
+	return s.store.deleteChannel(ctx, serverID, channelID)
+}
+
 func (s *Service) SendMessage(ctx context.Context, serverID string, channelID [16]byte, senderLeaf, targetLeaf []byte, text string) (MessageView, error) {
-	_, leafPriv, err := s.loadLeafPriv(ctx, senderLeaf)
+	return s.SendMessageWithOptions(ctx, SendMessageOptions{
+		ServerID:   serverID,
+		ChannelID:  channelID,
+		SenderLeaf: senderLeaf,
+		TargetLeaf: targetLeaf,
+		Text:       text,
+	})
+}
+
+func (s *Service) SendMessageWithOptions(ctx context.Context, opts SendMessageOptions) (MessageView, error) {
+	_, leafPriv, err := s.loadLeafPriv(ctx, opts.SenderLeaf)
 	if err != nil {
 		return MessageView{}, err
 	}
-	conn, err := s.getConn(serverID)
+	conn, err := s.getConn(opts.ServerID)
 	if err != nil {
 		return MessageView{}, err
 	}
@@ -749,10 +827,13 @@ func (s *Service) SendMessage(ctx context.Context, serverID string, channelID [1
 	msgID := [16]byte(msgUUID)
 	nowMs := s.clock().UnixMilli()
 	obj, err := protocol.SealSigned(protocol.SignKindChannelMessage, leafPriv, protocol.ChannelMessagePayload{
-		MessageID: msgID,
-		ChannelID: channelID,
-		Text:      text,
-		SentAtMs:  nowMs,
+		MessageID:     msgID,
+		ChannelID:     opts.ChannelID,
+		Text:          opts.Text,
+		ReplyTo:       opts.ReplyTo,
+		Mentions:      opts.Mentions,
+		AttachmentIDs: opts.AttachmentIDs,
+		SentAtMs:      nowMs,
 	})
 	if err != nil {
 		return MessageView{}, err
@@ -762,18 +843,18 @@ func (s *Service) SendMessage(ctx context.Context, serverID string, channelID [1
 		ServerTimeMs int64  `cbor:"server_time_ms"`
 	}
 	err = conn.Call(ctx, protocol.MethodMessageSend, protocol.MessageSendParams{
-		ChannelID:  channelID,
-		TargetLeaf: targetLeaf,
+		ChannelID:  opts.ChannelID,
+		TargetLeaf: opts.TargetLeaf,
 		Object:     obj,
 	}, &res)
 	if err != nil {
 		return MessageView{}, err
 	}
-	row, _, err := s.persistDelta(ctx, serverID, protocol.DeltaFrame{
-		ChannelID:    channelID,
+	row, _, err := s.persistDelta(ctx, opts.ServerID, protocol.DeltaFrame{
+		ChannelID:    opts.ChannelID,
 		ChannelSeq:   res.ChannelSeq,
 		ServerTimeMs: res.ServerTimeMs,
-		TargetLeaf:   targetLeaf,
+		TargetLeaf:   opts.TargetLeaf,
 		Object:       obj,
 	})
 	if err != nil {
@@ -815,6 +896,16 @@ func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [1
 		}
 	}
 	_ = s.store.updateChannelSeq(ctx, serverID, channelID, snap.AtSeq)
+	memViews := make([]MemberView, 0, len(snap.Members))
+	for _, m := range snap.Members {
+		memViews = append(memViews, MemberView{
+			LeafPub: hex.EncodeToString(m.LeafPub),
+			Role:    m.Role,
+		})
+	}
+	s.mu.Lock()
+	s.members[memberCacheKey(serverID, channelID)] = memViews
+	s.mu.Unlock()
 	s.bus.Publish(Event{
 		Type:   EventSynced,
 		TimeMs: s.clock().UnixMilli(),
@@ -828,6 +919,19 @@ func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [1
 	return insertedCount, snap.AtSeq, nil
 }
 
+func memberCacheKey(serverID string, channelID [16]byte) string {
+	return serverID + ":" + hex.EncodeToString(channelID[:])
+}
+
+func (s *Service) ListChannelMembers(serverID string, channelID [16]byte) []MemberView {
+	s.mu.RLock()
+	cached := s.members[memberCacheKey(serverID, channelID)]
+	out := make([]MemberView, len(cached))
+	copy(out, cached)
+	s.mu.RUnlock()
+	return out
+}
+
 func (s *Service) ListServers(ctx context.Context) ([]ServerView, error) {
 	rows, err := s.store.listServers(ctx)
 	if err != nil {
@@ -838,13 +942,22 @@ func (s *Service) ListServers(ctx context.Context) ([]ServerView, error) {
 	out := make([]ServerView, 0, len(rows))
 	for _, r := range rows {
 		conn := s.conns[r.ServerID]
+		connected := conn != nil && conn.IsConnected()
+		var polPtr *protocol.ServerPolicyPayload
+		if conn != nil {
+			if pol, ok := conn.Policy(); ok {
+				polCopy := pol
+				polPtr = &polCopy
+			}
+		}
 		out = append(out, ServerView{
 			ServerID:   r.ServerID,
 			ServerPub:  hex.EncodeToString(r.ServerPub),
 			HostServer: r.HostServer,
 			WSURL:      r.WSURL,
 			RootPub:    hex.EncodeToString(r.RootPub),
-			Connected:  conn != nil && conn.IsConnected(),
+			Connected:  connected,
+			Policy:     polPtr,
 		})
 	}
 	return out, nil
@@ -883,12 +996,50 @@ func (s *Service) ListMessages(ctx context.Context, serverID string, channelID [
 	return out, nil
 }
 
+func normalizeJSONValue(v any) any {
+	switch val := v.(type) {
+	case map[any]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			out[toStringKey(k)] = normalizeJSONValue(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			out[k] = normalizeJSONValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = normalizeJSONValue(item)
+		}
+		return out
+	case []byte:
+		return hex.EncodeToString(val)
+	default:
+		return v
+	}
+}
+
+func toStringKey(k any) string {
+	switch kv := k.(type) {
+	case string:
+		return kv
+	case []byte:
+		return hex.EncodeToString(kv)
+	default:
+		return ""
+	}
+}
+
 func toMessageView(r MessageRow) MessageView {
 	var target string
 	if len(r.TargetLeaf) > 0 {
 		target = hex.EncodeToString(r.TargetLeaf)
 	}
-	return MessageView{
+	view := MessageView{
 		ServerID:     r.ServerID,
 		ChannelID:    hex.EncodeToString(r.ChannelID[:]),
 		MessageID:    hex.EncodeToString(r.MessageID[:]),
@@ -900,6 +1051,47 @@ func toMessageView(r MessageRow) MessageView {
 		Text:         r.Text,
 		Retracted:    r.Retracted,
 	}
+	if r.Retracted || len(r.RawSigned) == 0 {
+		return view
+	}
+	var obj protocol.SignedObject
+	if err := protocol.UnmarshalCBOR(r.RawSigned, &obj); err != nil {
+		return view
+	}
+	switch obj.Kind {
+	case protocol.SignKindChannelMessage:
+		var payload protocol.ChannelMessagePayload
+		if err := protocol.UnmarshalCBOR(obj.Payload, &payload); err == nil {
+			if len(payload.ReplyTo) > 0 {
+				view.ReplyTo = hex.EncodeToString(payload.ReplyTo)
+			}
+			for _, m := range payload.Mentions {
+				view.Mentions = append(view.Mentions, hex.EncodeToString(m))
+			}
+			for _, att := range payload.AttachmentIDs {
+				view.AttachmentIDs = append(view.AttachmentIDs, hex.EncodeToString(att[:]))
+			}
+		}
+	case protocol.SignKindCardMessage:
+		var payload protocol.CardMessagePayload
+		if err := protocol.UnmarshalCBOR(obj.Payload, &payload); err == nil {
+			var norm map[string]any
+			if payload.Data != nil {
+				if m, ok := normalizeJSONValue(payload.Data).(map[string]any); ok {
+					norm = m
+				}
+			}
+			view.Card = &CardView{
+				CardType:     payload.CardType,
+				Version:      payload.Version,
+				Data:         norm,
+				FallbackText: payload.FallbackText,
+			}
+		}
+	case protocol.SignKindEncryptedDM:
+		view.Encrypted = true
+	}
+	return view
 }
 
 func hexEqual(a, b []byte) bool {

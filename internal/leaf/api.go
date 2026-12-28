@@ -1,6 +1,7 @@
 package leaf
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -96,6 +97,47 @@ func (s *Service) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusCreated, out)
 	})
+	mux.HandleFunc("POST "+PathAPILeavesRegister, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID string `json:"serverId"`
+			LeafPub  string `json:"leafPub"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		leafPub, err := hex.DecodeString(req.LeafPub)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if _, err := s.RegisterLeafOnServer(r.Context(), req.ServerID, leafPub); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPILeavesProfile, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID    string `json:"serverId"`
+			LeafPub     string `json:"leafPub"`
+			DisplayName string `json:"displayName"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		leafPub, err := hex.DecodeString(req.LeafPub)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.UpdateProfile(r.Context(), req.ServerID, leafPub, req.DisplayName); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
 
 	mux.HandleFunc("GET "+PathAPIServers, func(w http.ResponseWriter, r *http.Request) {
 		out, err := s.ListServers(r.Context())
@@ -126,6 +168,32 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST "+PathAPIServersConnect, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID string `json:"serverId"`
+			WSURL    string `json:"wsUrl"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.ConnectServer(r.Context(), req.ServerID, req.WSURL); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPIServersDisconnect, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID string `json:"serverId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		s.DisconnectServer(req.ServerID)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
 	mux.HandleFunc("GET "+PathAPIChannels, func(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +236,6 @@ func (s *Service) Handler() http.Handler {
 			"joinToken":  info.JoinToken,
 		})
 	})
-
 	mux.HandleFunc("POST "+PathAPIChannelsResolve, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ServerID string `json:"serverId"`
@@ -191,7 +258,6 @@ func (s *Service) Handler() http.Handler {
 			"title":      info.Title,
 		})
 	})
-
 	mux.HandleFunc("POST "+PathAPIChannelsJoin, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ServerID   string `json:"serverId"`
@@ -230,6 +296,105 @@ func (s *Service) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"joinedSeq": joinedSeq})
 	})
+	mux.HandleFunc("POST "+PathAPIChannelsLeave, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID  string `json:"serverId"`
+			ChannelID string `json:"channelId"`
+			LeafPub   string `json:"leafPub"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		leafPub, err := hex.DecodeString(req.LeafPub)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.LeaveChannel(r.Context(), req.ServerID, chID, leafPub); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET "+PathAPIChannelsMembers, func(w http.ResponseWriter, r *http.Request) {
+		chID, err := decodeHexID(r.URL.Query().Get("channelId"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.ListChannelMembers(r.URL.Query().Get("serverId"), chID))
+	})
+	mux.HandleFunc("POST "+PathAPIChannelsRole, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID   string `json:"serverId"`
+			ChannelID  string `json:"channelId"`
+			ActorLeaf  string `json:"actorLeaf"`
+			TargetLeaf string `json:"targetLeaf"`
+			Role       string `json:"role"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		actor, err := hex.DecodeString(req.ActorLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		target, err := hex.DecodeString(req.TargetLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.SetChannelRole(r.Context(), req.ServerID, chID, actor, target, req.Role); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPIChannelsBan, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID   string `json:"serverId"`
+			ChannelID  string `json:"channelId"`
+			ActorLeaf  string `json:"actorLeaf"`
+			TargetLeaf string `json:"targetLeaf"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		actor, err := hex.DecodeString(req.ActorLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		target, err := hex.DecodeString(req.TargetLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.BanLeaf(r.Context(), req.ServerID, chID, actor, target); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
 
 	mux.HandleFunc("GET "+PathAPIChannelsMsgs, func(w http.ResponseWriter, r *http.Request) {
 		chID, err := decodeHexID(r.URL.Query().Get("channelId"))
@@ -244,14 +409,16 @@ func (s *Service) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
-
 	mux.HandleFunc("POST "+PathAPIChannelsMsgs, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ServerID   string `json:"serverId"`
-			ChannelID  string `json:"channelId"`
-			SenderLeaf string `json:"senderLeaf"`
-			TargetLeaf string `json:"targetLeaf"`
-			Text       string `json:"text"`
+			ServerID      string   `json:"serverId"`
+			ChannelID     string   `json:"channelId"`
+			SenderLeaf    string   `json:"senderLeaf"`
+			TargetLeaf    string   `json:"targetLeaf"`
+			Text          string   `json:"text"`
+			ReplyTo       string   `json:"replyTo"`
+			Mentions      []string `json:"mentions"`
+			AttachmentIDs []string `json:"attachmentIds"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -275,14 +442,83 @@ func (s *Service) Handler() http.Handler {
 				return
 			}
 		}
-		out, err := s.SendMessage(r.Context(), req.ServerID, chID, sender, target, req.Text)
+		var replyTo []byte
+		if req.ReplyTo != "" {
+			replyTo, err = hex.DecodeString(req.ReplyTo)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		var mentions [][]byte
+		for _, mHex := range req.Mentions {
+			raw, err := hex.DecodeString(mHex)
+			if err == nil && len(raw) > 0 {
+				mentions = append(mentions, raw)
+			}
+		}
+		var atts [][16]byte
+		for _, aHex := range req.AttachmentIDs {
+			aid, err := decodeHexID(aHex)
+			if err == nil {
+				atts = append(atts, aid)
+			}
+		}
+		out, err := s.SendMessageWithOptions(r.Context(), SendMessageOptions{
+			ServerID:      req.ServerID,
+			ChannelID:     chID,
+			SenderLeaf:    sender,
+			TargetLeaf:    target,
+			Text:          req.Text,
+			ReplyTo:       replyTo,
+			Mentions:      mentions,
+			AttachmentIDs: atts,
+		})
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
 		writeJSON(w, http.StatusCreated, out)
 	})
-
+	mux.HandleFunc("POST "+PathAPIChannelsCards, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID     string         `json:"serverId"`
+			ChannelID    string         `json:"channelId"`
+			SenderLeaf   string         `json:"senderLeaf"`
+			TargetLeaf   string         `json:"targetLeaf"`
+			CardType     string         `json:"cardType"`
+			Data         map[string]any `json:"data"`
+			FallbackText string         `json:"fallbackText"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		sender, err := hex.DecodeString(req.SenderLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var target []byte
+		if req.TargetLeaf != "" {
+			target, err = hex.DecodeString(req.TargetLeaf)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		out, err := s.SendCardMessage(r.Context(), req.ServerID, chID, sender, target, req.CardType, req.Data, req.FallbackText)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, out)
+	})
 	mux.HandleFunc("POST "+PathAPIChannelsSync, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ServerID  string `json:"serverId"`
@@ -304,6 +540,83 @@ func (s *Service) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"inserted": inserted, "atSeq": atSeq})
 	})
+	mux.HandleFunc("POST "+PathAPIChannelsSyncOffer, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID     string `json:"serverId"`
+			ChannelID    string `json:"channelId"`
+			ProviderLeaf string `json:"providerLeaf"`
+			TargetLeaf   string `json:"targetLeaf"`
+			TTLMinutes   int64  `json:"ttlMinutes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		prov, err := hex.DecodeString(req.ProviderLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var target []byte
+		if req.TargetLeaf != "" {
+			target, err = hex.DecodeString(req.TargetLeaf)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		ttl := DefaultSyncOfferTTL
+		if req.TTLMinutes > 0 {
+			ttl = time.Duration(req.TTLMinutes) * time.Minute
+		}
+		offerObj, offerID, err := s.IssueSyncOffer(r.Context(), req.ServerID, chID, prov, target, ttl)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		raw, _ := protocol.MarshalCBOR(offerObj)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"offerId": hex.EncodeToString(offerID[:]),
+			"offer":   hex.EncodeToString(raw),
+		})
+	})
+	mux.HandleFunc("POST "+PathAPIChannelsSyncAcc, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID     string `json:"serverId"`
+			ReceiverLeaf string `json:"receiverLeaf"`
+			OfferHex     string `json:"offerHex"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		recv, err := hex.DecodeString(req.ReceiverLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		raw, err := hex.DecodeString(req.OfferHex)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var offerObj protocol.SignedObject
+		if err := protocol.UnmarshalCBOR(raw, &offerObj); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		inserted, err := s.AcceptSyncOffer(r.Context(), req.ServerID, recv, &offerObj)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"inserted": inserted})
+	})
 
 	mux.HandleFunc("GET "+PathAPIContacts, func(w http.ResponseWriter, r *http.Request) {
 		out, err := s.ListContacts(r.Context())
@@ -313,7 +626,58 @@ func (s *Service) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
+	mux.HandleFunc("POST "+PathAPIContactsExport, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID string `json:"serverId"`
+			LeafPub  string `json:"leafPub"`
+			Note     string `json:"note"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		leafPub, err := hex.DecodeString(req.LeafPub)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		card, err := s.ExportContactCardForServer(r.Context(), req.ServerID, leafPub, req.Note)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"card": card})
+	})
+	mux.HandleFunc("POST "+PathAPIContactsImport, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID string `json:"serverId"`
+			Card     string `json:"card"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		srvRow, err := s.store.getServer(r.Context(), req.ServerID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		view, err := s.ImportContactCard(r.Context(), req.Card, srvRow.ServerPub)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, view)
+	})
 
+	mux.HandleFunc("GET "+PathAPIMutes, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.ListMutedLeaves(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
 	mux.HandleFunc("POST "+PathAPIMutes, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			LeafPub string `json:"leafPub"`
@@ -367,6 +731,178 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
+	mux.HandleFunc("GET "+PathAPIDM, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.ListDMs(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST "+PathAPIDMRequest, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID      string `json:"serverId"`
+			InitiatorLeaf string `json:"initiatorLeaf"`
+			TargetLeaf    string `json:"targetLeaf"`
+			TargetAgree   string `json:"targetAgreePub"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		initPub, err := hex.DecodeString(req.InitiatorLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		targetPub, err := hex.DecodeString(req.TargetLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var targetAgree []byte
+		if req.TargetAgree != "" {
+			targetAgree, err = hex.DecodeString(req.TargetAgree)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		res, err := s.RequestDM(r.Context(), req.ServerID, initPub, targetPub, targetAgree)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"channelId":   hex.EncodeToString(res.ChannelID[:]),
+			"state":       res.State,
+			"expiresAtMs": res.ExpiresAtMs,
+		})
+	})
+	mux.HandleFunc("POST "+PathAPIDMAccept, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID     string `json:"serverId"`
+			ChannelID    string `json:"channelId"`
+			ReceiverLeaf string `json:"receiverLeaf"`
+			PeerLeaf     string `json:"peerLeaf"`
+			PeerAgree    string `json:"peerAgreePub"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		recvPub, err := hex.DecodeString(req.ReceiverLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		peerPub, err := hex.DecodeString(req.PeerLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var peerAgree []byte
+		if req.PeerAgree != "" {
+			peerAgree, err = hex.DecodeString(req.PeerAgree)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		if err := s.AcceptDM(r.Context(), req.ServerID, chID, recvPub, peerPub, peerAgree); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPIDMReject, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID     string `json:"serverId"`
+			ChannelID    string `json:"channelId"`
+			ReceiverLeaf string `json:"receiverLeaf"`
+			Silent       bool   `json:"silent"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		recvPub, err := hex.DecodeString(req.ReceiverLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.RejectDM(r.Context(), req.ServerID, chID, recvPub, req.Silent); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPIDMDestroy, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID  string `json:"serverId"`
+			ChannelID string `json:"channelId"`
+			ActorLeaf string `json:"actorLeaf"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		actorPub, err := hex.DecodeString(req.ActorLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.DestroyDM(r.Context(), req.ServerID, chID, actorPub); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPIDMSend, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID                  string `json:"serverId"`
+			ChannelID                 string `json:"channelId"`
+			SenderLeaf                string `json:"senderLeaf"`
+			Text                      string `json:"text"`
+			AllowPlaintextIfForbidden bool   `json:"allowPlaintextIfForbidden"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		sender, err := hex.DecodeString(req.SenderLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		out, err := s.SendDMMessage(r.Context(), req.ServerID, chID, sender, req.Text, req.AllowPlaintextIfForbidden)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, out)
+	})
+
 	mux.HandleFunc("POST "+PathAPIPresence, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ServerID string `json:"serverId"`
@@ -381,6 +917,33 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPIPresenceQuery, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID         string `json:"serverId"`
+			ContextChannelID string `json:"contextChannelId"`
+			TargetLeaf       string `json:"targetLeaf"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ContextChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		target, err := hex.DecodeString(req.TargetLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		state, err := s.QueryPresence(r.Context(), req.ServerID, chID, target)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"state": state})
 	})
 
 	mux.HandleFunc("POST "+PathAPIRetract, func(w http.ResponseWriter, r *http.Request) {
@@ -414,6 +977,242 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST "+PathAPIMediaUpload, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID     string `json:"serverId"`
+			ChannelID    string `json:"channelId"`
+			UploaderLeaf string `json:"uploaderLeaf"`
+			ContentType  string `json:"contentType"`
+			DataBase64   string `json:"dataBase64"`
+			Encrypt      bool   `json:"encrypt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		uploader, err := hex.DecodeString(req.UploaderLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(req.DataBase64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if req.Encrypt {
+			res, fileKey, err := s.UploadEncryptedMedia(r.Context(), req.ServerID, chID, uploader, raw)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"objectId":    hex.EncodeToString(res.ObjectID[:]),
+				"sizeBytes":   res.SizeBytes,
+				"expiresAtMs": res.ExpiresAtMs,
+				"fileKey":     hex.EncodeToString(fileKey),
+			})
+			return
+		}
+		res, err := s.UploadMedia(r.Context(), req.ServerID, chID, uploader, req.ContentType, raw)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"objectId":    hex.EncodeToString(res.ObjectID[:]),
+			"sizeBytes":   res.SizeBytes,
+			"expiresAtMs": res.ExpiresAtMs,
+		})
+	})
+	mux.HandleFunc("GET "+PathAPIMediaDownload, func(w http.ResponseWriter, r *http.Request) {
+		chID, err := decodeHexID(r.URL.Query().Get("channelId"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		objID, err := decodeHexID(r.URL.Query().Get("objectId"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		viewer, err := hex.DecodeString(r.URL.Query().Get("viewerLeaf"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		serverID := r.URL.Query().Get("serverId")
+		if fkHex := r.URL.Query().Get("fileKey"); fkHex != "" {
+			fk, err := hex.DecodeString(fkHex)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			data, err := s.DownloadEncryptedMedia(r.Context(), serverID, chID, objID, viewer, fk)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+			return
+		}
+		res, err := s.DownloadMedia(r.Context(), serverID, chID, objID, viewer)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if res.ContentType != "" {
+			w.Header().Set("Content-Type", res.ContentType)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(res.Data)
+	})
+
+	mux.HandleFunc("GET "+PathAPIStylePacks, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.ListStylePacks(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST "+PathAPIStylePacks, func(w http.ResponseWriter, r *http.Request) {
+		var req StylePackView
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.UpsertStylePack(r.Context(), req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("DELETE "+PathAPIStylePacks, func(w http.ResponseWriter, r *http.Request) {
+		packID := r.URL.Query().Get("packId")
+		if packID == "" {
+			writeErr(w, http.StatusBadRequest, ErrInvalidConfig)
+			return
+		}
+		if err := s.DeleteStylePack(r.Context(), packID); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET "+PathAPIStyleSlots, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.GetStyleSlotPrefs(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST "+PathAPIStyleSlots, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Slot   string `json:"slot"`
+			PackID string `json:"packId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.SetStyleSlotPref(r.Context(), req.Slot, req.PackID); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST "+PathAPIExportBackup, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Passphrase string `json:"passphrase"`
+			RootPub    string `json:"rootPub"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var filter []byte
+		if req.RootPub != "" {
+			var err error
+			filter, err = hex.DecodeString(req.RootPub)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		raw, err := s.ExportEncryptedBackup(r.Context(), req.Passphrase, filter)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", `attachment; filename="resonare-backup.rsonexp2"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+	})
+	mux.HandleFunc("POST "+PathAPIImportBackup, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Passphrase string `json:"passphrase"`
+			DataBase64 string `json:"dataBase64"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(req.DataBase64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		sum, err := s.ImportEncryptedBackup(r.Context(), raw, req.Passphrase)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sum)
+	})
+	mux.HandleFunc("GET "+PathAPIExportArchive, func(w http.ResponseWriter, r *http.Request) {
+		chID, err := decodeHexID(r.URL.Query().Get("channelId"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		serverID := r.URL.Query().Get("serverId")
+		format := r.URL.Query().Get("format")
+		if format == "md" || format == "markdown" {
+			md, err := s.ExportChannelArchiveMarkdown(r.Context(), serverID, chID)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="channel-archive.md"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(md))
+			return
+		}
+		raw, err := s.ExportChannelArchiveJSON(r.Context(), serverID, chID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="channel-archive.json"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
 	})
 
 	return mux
