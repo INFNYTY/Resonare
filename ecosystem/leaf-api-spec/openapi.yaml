@@ -1,0 +1,63 @@
+openapi: 3.1.0
+info:
+  title: Resonare Leaf API
+  version: 2.0.0
+  license:
+    name: MIT-No Claude (MITNC)
+paths:
+  /api/health:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: OK
+  /api/auth/status:
+    get:
+      summary: Multi-user auth status
+      responses:
+        "200":
+          description: Auth status
+  /api/auth/login:
+    post:
+      summary: Sign in to leaf service
+      responses:
+        "200":
+          description: Bearer token session
+  /api/channels/messages:
+    get:
+      summary: List messages in channel
+      parameters:
+        - name: serverId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: channelId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Message array
+    post:
+      summary: Send channel or directed message
+      responses:
+        "201":
+          description: Created message
+  /api/channels/cards:
+    post:
+      summary: Send declarative card message
+      responses:
+        "201":
+          description: Created card message
+  /api/channels/sync/offer:
+    post:
+      summary: Issue one-time E2E history sync offer card
+      responses:
+        "201":
+          description: Sync offer metadata
+  /api/channels/sync/accept:
+    post:
+      summary: Accept E2E history sync offer via blind bridge
+      responses:
+        "200":
+          description: Inserted message count
