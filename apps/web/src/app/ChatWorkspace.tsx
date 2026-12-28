@@ -24,6 +24,7 @@ import { Lightbox } from "../components/Lightbox";
 import { Logo } from "../components/Logo";
 import { MarkdownText } from "../components/MarkdownText";
 import { ProfileSheet } from "../components/ProfileSheet";
+import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { channelKey, chatStore, type AppTab, type ChannelView, type ChatSnapshot, type MessageView } from "../store/chatStore";
 import { CardRenderer } from "../stylepacks/CardRenderer";
@@ -100,6 +101,9 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const [plusOpen, setPlusOpen] = useState(false);
   const [selectedMsgId, setSelectedMsgId] = useState<string | null>(null);
   const [profileLeaf, setProfileLeaf] = useState<string | null>(null);
+  const plusPresence = usePresence(plusOpen, 140);
+  const toastPresence = usePresence(Boolean(snap.toast), 170);
+  const lastToast = useLastValue(snap.toast);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
@@ -263,7 +267,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
     { value: ADD_SERVER_VALUE, label: `+ ${t("nav.addServer")}` },
   ];
 
-  const showMobileTabbar = !(snap.activeTab === "chats" && snap.mobileInDetail);
+  const mobileTabbarHidden = snap.activeTab === "chats" && snap.mobileInDetail;
 
   return (
     <div className={shellClasses}>
@@ -743,8 +747,8 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                         >
                           <IconPlus size={17} />
                         </button>
-                        {plusOpen && (
-                          <div className="app-plus-menu">
+                        {plusPresence.mounted && (
+                          <div className={`app-plus-menu ${plusPresence.state === "exit" ? "app-plus-menu-exit" : ""}`}>
                             <button
                               type="button"
                               className="app-plus-item"
@@ -820,27 +824,25 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
         )}
       </main>
 
-      {showMobileTabbar && (
-        <nav className="app-tabbar" aria-label={t("brand.name")}>
-          {navTabs.map((tab) => {
-            const active = snap.activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                className={`app-tab-btn ${active ? "app-tab-btn-active" : ""}`}
-                onClick={() => chatStore.setActiveTab(tab.id)}
-              >
-                <span className="app-tab-icon-wrap">
-                  {tab.icon}
-                  {tab.badge > 0 && <span className="app-tab-badge">{tab.badge > 99 ? "99+" : tab.badge}</span>}
-                </span>
-                <span className="app-tab-label">{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      )}
+      <nav className={`app-tabbar ${mobileTabbarHidden ? "app-tabbar-hidden" : ""}`} aria-label={t("brand.name")}>
+        {navTabs.map((tab) => {
+          const active = snap.activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              className={`app-tab-btn ${active ? "app-tab-btn-active" : ""}`}
+              onClick={() => chatStore.setActiveTab(tab.id)}
+            >
+              <span className="app-tab-icon-wrap">
+                {tab.icon}
+                {tab.badge > 0 && <span className="app-tab-badge">{tab.badge > 99 ? "99+" : tab.badge}</span>}
+              </span>
+              <span className="app-tab-label">{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
       <InspectorDrawer snap={snap} server={activeServer} channel={activeChannel} members={members} t={t} />
       <ProfileSheet
@@ -858,7 +860,9 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
         closeLabel={t("common.close")}
         onClose={() => setLightboxSrc(null)}
       />
-      {snap.toast && <div className="app-toast">{snap.toast}</div>}
+      {toastPresence.mounted && lastToast && (
+        <div className={`app-toast ${toastPresence.state === "exit" ? "app-toast-exit" : ""}`}>{lastToast}</div>
+      )}
     </div>
   );
 }

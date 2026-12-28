@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { usePresence } from "../hooks/usePresence";
 
 export interface SelectOption {
   value: string;
@@ -44,9 +45,11 @@ export function CustomSelect({
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [coords, setCoords] = useState<MenuCoords | null>(null);
+  const lastCoordsRef = useRef<MenuCoords | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const { mounted, state: presenceState } = usePresence(open, 140);
 
   const selected = options.find((o) => o.value === value);
 
@@ -79,7 +82,7 @@ export function CustomSelect({
 
     const maxHeight = Math.max(120, Math.min(260, dir === "down" ? spaceBelow : spaceAbove));
 
-    setCoords({
+    const nextCoords: MenuCoords = {
       top: dir === "down" ? rect.bottom + gap : undefined,
       bottom: dir === "up" ? vh - rect.top + gap : undefined,
       left,
@@ -87,12 +90,13 @@ export function CustomSelect({
       maxWidth,
       maxHeight,
       dir,
-    });
+    };
+    lastCoordsRef.current = nextCoords;
+    setCoords(nextCoords);
   };
 
   useLayoutEffect(() => {
     if (!open) {
-      setCoords(null);
       return;
     }
     measure();
@@ -178,20 +182,22 @@ export function CustomSelect({
     .filter(Boolean)
     .join(" ");
 
+  const renderCoords = coords ?? lastCoordsRef.current;
+
   const menuEl =
-    open && coords
+    mounted && renderCoords
       ? createPortal(
           <div
             ref={menuRef}
-            className={`rsr-select-menu rsr-select-menu-portal ${coords.dir === "up" ? "rsr-select-menu-up" : "rsr-select-menu-down"}`}
+            className={`rsr-select-menu rsr-select-menu-portal ${renderCoords.dir === "up" ? "rsr-select-menu-up" : "rsr-select-menu-down"} ${presenceState === "exit" ? "rsr-select-menu-exit" : ""}`}
             role="listbox"
             style={{
-              top: coords.top,
-              bottom: coords.bottom,
-              left: coords.left,
-              minWidth: coords.minWidth,
-              maxWidth: coords.maxWidth,
-              maxHeight: coords.maxHeight,
+              top: renderCoords.top,
+              bottom: renderCoords.bottom,
+              left: renderCoords.left,
+              minWidth: renderCoords.minWidth,
+              maxWidth: renderCoords.maxWidth,
+              maxHeight: renderCoords.maxHeight,
             }}
           >
             {options.map((opt, idx) => {

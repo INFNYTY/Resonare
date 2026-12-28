@@ -11,6 +11,7 @@ import {
   IconShield,
 } from "../components/Icons";
 import { StepDeck } from "../components/StepDeck";
+import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
 import { OFFICIAL_PACK_ID } from "../stylepacks/builtins";
@@ -31,23 +32,26 @@ function slugifyTitle(input: string): string {
 }
 
 export function Modals({ snap, t }: ModalsProps) {
-  if (!snap.activeModal) return null;
+  const { mounted, state } = usePresence(Boolean(snap.activeModal), 210);
+  const activeModal = useLastValue(snap.activeModal);
+
+  if (!mounted || !activeModal) return null;
 
   return (
     <div
-      className="app-modal-backdrop"
+      className={`app-modal-backdrop ${state === "exit" ? "app-modal-backdrop-exit" : ""}`}
       onClick={(e) => {
-        if (e.target === e.currentTarget) chatStore.setModal(null);
+        if (state !== "exit" && e.target === e.currentTarget) chatStore.setModal(null);
       }}
     >
-      <div className="app-modal">
+      <div className={`app-modal ${state === "exit" ? "app-modal-exit" : ""}`}>
         <div className="app-sheet-handle" aria-hidden="true" />
-        {snap.activeModal === "channel" && <ChannelModal snap={snap} t={t} />}
-        {snap.activeModal === "server" && <ServerModal snap={snap} t={t} />}
-        {snap.activeModal === "identity" && <IdentityModal snap={snap} t={t} />}
-        {snap.activeModal === "contacts" && <ContactsModal snap={snap} t={t} />}
-        {snap.activeModal === "styles" && <StylePackModal snap={snap} t={t} />}
-        {snap.activeModal === "backup" && <BackupModal snap={snap} t={t} />}
+        {activeModal === "channel" && <ChannelModal snap={snap} t={t} />}
+        {activeModal === "server" && <ServerModal snap={snap} t={t} />}
+        {activeModal === "identity" && <IdentityModal snap={snap} t={t} />}
+        {activeModal === "contacts" && <ContactsModal snap={snap} t={t} />}
+        {activeModal === "styles" && <StylePackModal snap={snap} t={t} />}
+        {activeModal === "backup" && <BackupModal snap={snap} t={t} />}
       </div>
     </div>
   );
@@ -306,6 +310,7 @@ function ServerModal({ snap, t }: ModalsProps) {
   const [wsUrl, setWsUrl] = useState("");
   const [showAdv, setShowAdv] = useState(false);
   const [busy, setBusy] = useState(false);
+  const advPresence = usePresence(showAdv, 160);
 
   const goStep = (next: number) => {
     setDir(next > step ? "forward" : "backward");
@@ -339,8 +344,8 @@ function ServerModal({ snap, t }: ModalsProps) {
         <IconChevronRight size={14} className={showAdv ? "app-chevron-down" : ""} />
         <span>{t("onboarding.advancedServer")}</span>
       </button>
-      {showAdv && (
-        <div className="app-disclosure-panel">
+      {advPresence.mounted && (
+        <div className={`app-disclosure-panel ${advPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
           <div className="app-field">
             <label className="app-label">{t("onboarding.wsUrl")}</label>
             <input className="app-input" value={wsUrl} onChange={(e) => setWsUrl(e.target.value)} placeholder={t("onboarding.wsPlaceholder")} />

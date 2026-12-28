@@ -1,3 +1,4 @@
+import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { chatStore, type ChannelView, type ChatSnapshot, type MemberView, type ServerView } from "../store/chatStore";
 
@@ -10,13 +11,16 @@ interface InspectorProps {
 }
 
 export function InspectorDrawer({ snap, server, channel, members, t }: InspectorProps) {
-  if (!snap.inspectorOpen || !channel) return null;
+  const { mounted, state } = usePresence(Boolean(snap.inspectorOpen && channel), 210);
+  const viewChannel = useLastValue(channel);
 
-  const isDM = channel.kind === "dm";
+  if (!mounted || !viewChannel) return null;
+
+  const isDM = viewChannel.kind === "dm";
   const pol = server?.policy;
   const retentionHours = pol && pol.ret_sec > 0 ? Math.round(pol.ret_sec / 3600) : 0;
   const dmE2EEActive = isDM && (pol?.dm_e2ee ?? true);
-  const myRole = members.find((m) => m.leafPub === channel.leafPub)?.role ?? "member";
+  const myRole = members.find((m) => m.leafPub === viewChannel.leafPub)?.role ?? "member";
   const isOwner = myRole === "owner";
   const canBan = isOwner || myRole === "admin";
 
@@ -29,7 +33,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
   };
 
   return (
-    <aside className="app-inspector">
+    <aside className={`app-inspector ${state === "exit" ? "app-inspector-exit" : ""}`}>
       <div className="app-inspector-head">
         <strong style={{ fontSize: 14 }}>{t("inspector.title")}</strong>
         <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setInspectorOpen(false)}>
@@ -73,7 +77,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
           </div>
 
           <div className="app-inspector-label" style={{ marginTop: 4 }}>{t("inspector.address")}</div>
-          <div className="app-inspector-val rsr-mono">#{channel.slug}@{channel.hostServer}</div>
+          <div className="app-inspector-val rsr-mono">#{viewChannel.slug}@{viewChannel.hostServer}</div>
         </section>
 
         {!isDM && (
@@ -81,7 +85,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
             <div className="app-inspector-label">{t("inspector.members", { count: String(members.length) })}</div>
             {members.map((m) => {
               const muted = snap.mutedLeaves.includes(m.leafPub);
-              const isSelf = m.leafPub === channel.leafPub;
+              const isSelf = m.leafPub === viewChannel.leafPub;
               return (
                 <div key={m.leafPub} className="app-member-row">
                   <div style={{ minWidth: 0 }}>
@@ -134,7 +138,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
               className="rsr-btn app-btn-sm"
               onClick={() =>
                 void chatStore
-                  .syncChannel(channel.serverId, channel.channelId)
+                  .syncChannel(viewChannel.serverId, viewChannel.channelId)
                   .then((r) => chatStore.showToast(t("toast.synced", { count: String(r.inserted) })))
                   .catch(chatStore.showError)
               }
@@ -144,14 +148,14 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
             <button
               type="button"
               className="rsr-btn app-btn-sm"
-              onClick={() => void chatStore.exportChannelArchive(channel.serverId, channel.channelId, "json").catch(chatStore.showError)}
+              onClick={() => void chatStore.exportChannelArchive(viewChannel.serverId, viewChannel.channelId, "json").catch(chatStore.showError)}
             >
               {t("inspector.exportJSON")}
             </button>
             <button
               type="button"
               className="rsr-btn app-btn-sm"
-              onClick={() => void chatStore.exportChannelArchive(channel.serverId, channel.channelId, "md").catch(chatStore.showError)}
+              onClick={() => void chatStore.exportChannelArchive(viewChannel.serverId, viewChannel.channelId, "md").catch(chatStore.showError)}
             >
               {t("inspector.exportMD")}
             </button>
@@ -160,7 +164,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
             <button
               type="button"
               className="rsr-btn app-btn-sm app-btn-danger"
-              onClick={() => void chatStore.destroyDM(channel.serverId, channel.channelId, channel.leafPub).catch(chatStore.showError)}
+              onClick={() => void chatStore.destroyDM(viewChannel.serverId, viewChannel.channelId, viewChannel.leafPub).catch(chatStore.showError)}
             >
               {t("inspector.destroyDM")}
             </button>
@@ -168,7 +172,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
             <button
               type="button"
               className="rsr-btn app-btn-sm app-btn-danger"
-              onClick={() => void chatStore.leaveChannel(channel.serverId, channel.channelId, channel.leafPub).catch(chatStore.showError)}
+              onClick={() => void chatStore.leaveChannel(viewChannel.serverId, viewChannel.channelId, viewChannel.leafPub).catch(chatStore.showError)}
             >
               {t("inspector.leaveChannel")}
             </button>

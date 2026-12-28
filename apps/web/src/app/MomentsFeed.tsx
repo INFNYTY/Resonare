@@ -3,6 +3,7 @@ import { CustomSelect } from "../components/CustomSelect";
 import { IconClose, IconComment, IconEdit, IconImage, IconTrash } from "../components/Icons";
 import { Lightbox } from "../components/Lightbox";
 import { MarkdownText } from "../components/MarkdownText";
+import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { channelKey, chatStore, type ChannelView, type ChatSnapshot, type MessageView } from "../store/chatStore";
 
@@ -39,6 +40,9 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
   const ownFeeds = personalChannels.filter((c) => myLeafSet.has(c.leafPub));
   const [postFeedId, setPostFeedId] = useState(ownFeeds[0]?.channelId ?? "");
   const effectivePostFeed = ownFeeds.find((c) => c.channelId === postFeedId) ?? ownFeeds[0];
+  const composerPresence = usePresence(composerOpen && Boolean(effectivePostFeed), 170);
+  const commentPresence = usePresence(Boolean(openCommentId), 150);
+  const renderedCommentId = useLastValue(openCommentId);
 
   const leafName = (pub: string) => {
     const local = snap.leaves.find((l) => l.leafPub === pub);
@@ -150,8 +154,8 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
           )}
         </div>
 
-        {composerOpen && effectivePostFeed && (
-          <section className="moments-composer app-reveal">
+        {composerPresence.mounted && effectivePostFeed && (
+          <section className={`moments-composer app-reveal ${composerPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
             <textarea
               className="app-composer-input"
               rows={3}
@@ -225,6 +229,8 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
             const imgs = post.attachmentIds ?? [];
             const commentVal = commentDrafts[post.messageId] ?? "";
             const commentOpen = openCommentId === post.messageId;
+            const commentMounted = commentPresence.mounted && renderedCommentId === post.messageId;
+            const commentExiting = commentMounted && (!commentOpen || commentPresence.state === "exit");
             const galleryClass = imgs.length === 1 ? "moments-gallery moments-gallery-1" : "moments-gallery moments-gallery-grid";
 
             return (
@@ -287,7 +293,7 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
                   )}
                 </div>
 
-                {(comments.length > 0 || commentOpen) && (
+                {(comments.length > 0 || commentMounted) && (
                   <div className="moments-comments">
                     {comments.map((cm) => (
                       <div key={cm.messageId} className="moments-comment-row">
@@ -295,8 +301,8 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
                         <span className="moments-comment-text">{cm.text}</span>
                       </div>
                     ))}
-                    {commentOpen && (
-                      <div className="moments-comment-input-row app-reveal">
+                    {commentMounted && (
+                      <div className={`moments-comment-input-row app-reveal ${commentExiting ? "app-reveal-exit" : ""}`}>
                         <input
                           className="app-input moments-comment-input"
                           autoFocus

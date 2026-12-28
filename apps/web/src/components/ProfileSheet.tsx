@@ -1,3 +1,4 @@
+import { useLastValue, usePresence } from "../hooks/usePresence";
 import { IconChat, IconClose, IconShield, IconWhisper } from "./Icons";
 import type { Translator } from "../i18n";
 import { chatStore, type ChannelView, type ChatSnapshot, type MemberView } from "../store/chatStore";
@@ -12,32 +13,35 @@ interface ProfileSheetProps {
 }
 
 export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: ProfileSheetProps) {
-  if (!leafPub) return null;
+  const { mounted, state } = usePresence(Boolean(leafPub), 210);
+  const activeLeafPub = useLastValue(leafPub);
 
-  const isSelf = snap.leaves.some((l) => l.leafPub === leafPub);
-  const localLeaf = snap.leaves.find((l) => l.leafPub === leafPub);
-  const contact = snap.contacts.find((c) => c.leafPub === leafPub);
-  const displayName = localLeaf?.displayName || contact?.displayName || leafPub.slice(0, 10);
-  const targetRole = members.find((m) => m.leafPub === leafPub)?.role ?? "member";
+  if (!mounted || !activeLeafPub) return null;
+
+  const isSelf = snap.leaves.some((l) => l.leafPub === activeLeafPub);
+  const localLeaf = snap.leaves.find((l) => l.leafPub === activeLeafPub);
+  const contact = snap.contacts.find((c) => c.leafPub === activeLeafPub);
+  const displayName = localLeaf?.displayName || contact?.displayName || activeLeafPub.slice(0, 10);
+  const targetRole = members.find((m) => m.leafPub === activeLeafPub)?.role ?? "member";
   const myRole = channel ? members.find((m) => m.leafPub === channel.leafPub)?.role ?? "member" : "member";
   const isOwner = myRole === "owner";
   const canBan = isOwner || myRole === "admin";
   const isDM = channel?.kind === "dm";
-  const muted = snap.mutedLeaves.includes(leafPub);
+  const muted = snap.mutedLeaves.includes(activeLeafPub);
 
   const handleCopyId = () => {
-    void navigator.clipboard?.writeText(leafPub);
+    void navigator.clipboard?.writeText(activeLeafPub);
     chatStore.showToast(t("common.copied"));
   };
 
   return (
     <div
-      className="app-modal-backdrop"
+      className={`app-modal-backdrop ${state === "exit" ? "app-modal-backdrop-exit" : ""}`}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (state !== "exit" && e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="app-modal app-profile-sheet">
+      <div className={`app-modal app-profile-sheet ${state === "exit" ? "app-modal-exit" : ""}`}>
         <div className="app-sheet-handle" aria-hidden="true" />
         <div className="app-modal-head">
           <strong style={{ fontSize: 15 }}>{t("profileSheet.title")}</strong>
@@ -60,7 +64,7 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
         </div>
 
         <button type="button" className="app-id-copy-box" onClick={handleCopyId}>
-          <span className="rsr-mono">{leafPub.slice(0, 28)}…</span>
+          <span className="rsr-mono">{activeLeafPub.slice(0, 28)}…</span>
           <span className="app-link-accent">{t("common.copy")}</span>
         </button>
 
@@ -72,7 +76,7 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
                   type="button"
                   className="rsr-btn rsr-btn-accent app-btn-lg"
                   onClick={() => {
-                    void chatStore.requestDM(snap.activeServerId, leafPub).catch(chatStore.showError);
+                    void chatStore.requestDM(snap.activeServerId, activeLeafPub).catch(chatStore.showError);
                     onClose();
                   }}
                 >
@@ -83,7 +87,7 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
                   type="button"
                   className="rsr-btn app-btn-lg"
                   onClick={() => {
-                    chatStore.setDirectedTarget(leafPub);
+                    chatStore.setDirectedTarget(activeLeafPub);
                     onClose();
                   }}
                 >
@@ -97,7 +101,7 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
               type="button"
               className="rsr-btn app-btn-lg"
               onClick={() => {
-                void chatStore.setMuteLeaf(leafPub, !muted);
+                void chatStore.setMuteLeaf(activeLeafPub, !muted);
                 onClose();
               }}
             >
@@ -109,7 +113,7 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
                 type="button"
                 className="rsr-btn app-btn-lg"
                 onClick={() => {
-                  void chatStore.setRole(leafPub, targetRole === "admin" ? "member" : "admin");
+                  void chatStore.setRole(activeLeafPub, targetRole === "admin" ? "member" : "admin");
                   onClose();
                 }}
               >
@@ -123,7 +127,7 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
                 type="button"
                 className="rsr-btn app-btn-danger app-btn-lg"
                 onClick={() => {
-                  void chatStore.banLeaf(leafPub);
+                  void chatStore.banLeaf(activeLeafPub);
                   onClose();
                 }}
               >

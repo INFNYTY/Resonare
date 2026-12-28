@@ -4,6 +4,7 @@ import { Modals } from "./app/Modals";
 import { OnboardingView } from "./app/OnboardingView";
 import { leafClient, type WsStatus } from "./client/leafClient";
 import { Logo } from "./components/Logo";
+import { useLastValue, usePresence } from "./hooks/usePresence";
 import { createTranslator } from "./i18n";
 import { chatStore } from "./store/chatStore";
 import { Workbench } from "./workbench/Workbench";
@@ -35,6 +36,8 @@ export function App() {
 function ChatHost() {
   const snap = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot);
   const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
+  const toastPresence = usePresence(Boolean(snap.toast), 170);
+  const lastToast = useLastValue(snap.toast);
 
   if (!snap.initialized) {
     return (
@@ -56,7 +59,9 @@ function ChatHost() {
       <>
         <OnboardingView snap={snap} t={t} />
         <Modals snap={snap} t={t} />
-        {snap.toast && <div className="app-toast">{snap.toast}</div>}
+        {toastPresence.mounted && lastToast && (
+          <div className={`app-toast ${toastPresence.state === "exit" ? "app-toast-exit" : ""}`}>{lastToast}</div>
+        )}
       </>
     );
   }
@@ -68,6 +73,8 @@ function LeafLoginView({ t, toast }: { t: ReturnType<typeof createTranslator>; t
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const toastPresence = usePresence(Boolean(toast), 170);
+  const lastToast = useLastValue(toast);
 
   const handleSubmit = async () => {
     setBusy(true);
@@ -103,7 +110,9 @@ function LeafLoginView({ t, toast }: { t: ReturnType<typeof createTranslator>; t
           {t("auth.login")}
         </button>
       </div>
-      {toast && <div className="app-toast">{toast}</div>}
+      {toastPresence.mounted && lastToast && (
+        <div className={`app-toast ${toastPresence.state === "exit" ? "app-toast-exit" : ""}`}>{lastToast}</div>
+      )}
     </div>
   );
 }

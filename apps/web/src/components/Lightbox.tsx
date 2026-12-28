@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useLastValue, usePresence } from "../hooks/usePresence";
 
 interface LightboxProps {
   src: string | null;
@@ -8,6 +9,9 @@ interface LightboxProps {
 }
 
 export function Lightbox({ src, alt, closeLabel, onClose }: LightboxProps) {
+  const { mounted, state } = usePresence(Boolean(src), 170);
+  const displaySrc = useLastValue(src);
+
   useEffect(() => {
     if (!src) return;
     const onKey = (e: KeyboardEvent) => {
@@ -17,19 +21,19 @@ export function Lightbox({ src, alt, closeLabel, onClose }: LightboxProps) {
     return () => document.removeEventListener("keydown", onKey);
   }, [src, onClose]);
 
-  if (!src) return null;
+  if (!mounted || !displaySrc) return null;
 
   return (
     <div
-      className="rsr-lightbox"
+      className={`rsr-lightbox ${state === "exit" ? "rsr-lightbox-exit" : ""}`}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (state !== "exit" && e.target === e.currentTarget) onClose();
       }}
     >
       <button type="button" className="rsr-btn app-btn-sm rsr-lightbox-close" onClick={onClose}>
         {closeLabel}
       </button>
-      <img src={src} alt={alt} className="rsr-lightbox-img" />
+      <img src={displaySrc} alt={alt} className="rsr-lightbox-img" />
     </div>
   );
 }

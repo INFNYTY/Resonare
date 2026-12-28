@@ -2,6 +2,7 @@ import { useState } from "react";
 import { IconBack, IconChevronRight, IconGlobe, IconMoon, IconSun } from "../components/Icons";
 import { Logo } from "../components/Logo";
 import { StepDeck } from "../components/StepDeck";
+import { usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
 
@@ -22,6 +23,8 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
   const [wsUrl, setWsUrl] = useState("");
   const [showAdvServer, setShowAdvServer] = useState(false);
   const [busy, setBusy] = useState(false);
+  const advIdPresence = usePresence(showAdvId, 160);
+  const advServerPresence = usePresence(showAdvServer, 160);
 
   const firstRoot = snap.roots[0];
   const firstLeaf = snap.leaves[0];
@@ -121,8 +124,8 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
                 <span>{t("onboarding.advancedIdentity")}</span>
               </button>
 
-              {showAdvId && (
-                <div className="app-disclosure-panel">
+              {advIdPresence.mounted && (
+                <div className={`app-disclosure-panel ${advIdPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
                   <div className="app-field">
                     <label className="app-label">{t("onboarding.rootLabel")}</label>
                     <input
@@ -199,8 +202,8 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
                 <span>{t("onboarding.advancedServer")}</span>
               </button>
 
-              {showAdvServer && (
-                <div className="app-disclosure-panel">
+              {advServerPresence.mounted && (
+                <div className={`app-disclosure-panel ${advServerPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
                   <div className="app-field">
                     <label className="app-label">{t("onboarding.wsUrl")}</label>
                     <input
