@@ -1,0 +1,22 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+bin/
+.mygo/
+apps/mygo-app/webdist/*
+!apps/mygo-app/webdist/.gitkeep
+
+# Local databases & runtime files
+*.db
+*.db-wal
+*.db-shm
+
+# Internal design drafts
+dev_doc/
+
+# Local environment secrets
+.env
+.env.local
+/tmp/
+.vscode
