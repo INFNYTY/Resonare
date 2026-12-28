@@ -147,6 +147,8 @@ export interface PendingAttachment {
   channelId: string;
 }
 
+export type AppTab = "chats" | "moments" | "contacts" | "me";
+
 export interface ChatSnapshot {
   initialized: boolean;
   loading: boolean;
@@ -162,6 +164,7 @@ export interface ChatSnapshot {
   channels: ChannelView[];
   messagesByChannel: Record<string, MessageView[]>;
   membersByChannel: Record<string, MemberView[]>;
+  unreadByChannel: Record<string, number>;
   dms: DMView[];
   contacts: ContactView[];
   mutedLeaves: string[];
@@ -175,8 +178,8 @@ export interface ChatSnapshot {
   activeServerId: string;
   activeChannelId: string;
   activeLeafPub: string;
-  activeView: "channel" | "moments";
-  mobileView: "list" | "chat";
+  activeTab: AppTab;
+  mobileInDetail: boolean;
   inspectorOpen: boolean;
   activeModal: ModalName;
   replyTo: MessageView | null;
@@ -303,6 +306,7 @@ class ChatStore {
       channels: [],
       messagesByChannel: {},
       membersByChannel: {},
+      unreadByChannel: {},
       dms: [],
       contacts: [],
       mutedLeaves: [],
@@ -316,8 +320,8 @@ class ChatStore {
       activeServerId: "",
       activeChannelId: "",
       activeLeafPub: "",
-      activeView: "channel",
-      mobileView: "list",
+      activeTab: "chats",
+      mobileInDetail: false,
       inspectorOpen: false,
       activeModal: null,
       replyTo: null,
@@ -399,7 +403,20 @@ class ChatStore {
 
   setModal = (modal: ModalName) => this.emit({ activeModal: modal });
   setInspectorOpen = (open: boolean) => this.emit({ inspectorOpen: open });
-  setMobileView = (view: "list" | "chat") => this.emit({ mobileView: view });
+  setActiveTab = (tab: AppTab) => {
+    this.emit({
+      activeTab: tab,
+      mobileInDetail: false,
+      inspectorOpen: false,
+      replyTo: null,
+      directedTargetLeaf: "",
+    });
+    if (tab === "moments") {
+      const personal = this.state.channels.filter((c) => c.serverId === this.state.activeServerId && c.kind === "personal");
+      void Promise.all(personal.map((ch) => this.loadChannelData(ch.serverId, ch.channelId)));
+    }
+  };
+  exitMobileDetail = () => this.emit({ mobileInDetail: false, inspectorOpen: false });
   setActiveLeaf = (leafPub: string) => this.emit({ activeLeafPub: leafPub });
   setReplyTo = (msg: MessageView | null) => this.emit({ replyTo: msg });
   setDirectedTarget = (leafPub: string) => this.emit({ directedTargetLeaf: leafPub });
@@ -502,7 +519,9 @@ class ChatStore {
       activeChannelId = "";
     }
     if (!activeChannelId) {
-      activeChannelId = channels.find((c) => c.serverId === activeServerId)?.channelId ?? "";
+      activeChannelId = channels.find((c) => c.serverId === activeServerId && c.kind !== "personal")?.channelId
+        ?? channels.find((c) => c.serverId === activeServerId)?.channelId
+        ?? "";
     }
 
     this.emit({
@@ -522,8 +541,9 @@ class ChatStore {
       activeLeafPub,
     });
 
-    if (activeServerId && activeChannelId) {
-      await this.loadChannelData(activeServerId, activeChannelId);
+    if (activeServerId) {
+      const serverChs = (channels ?? []).filter((c) => c.serverId === activeServerId);
+      await Promise.all(serverChs.map((c) => this.loadChannelData(c.serverId, c.channelId)));
     }
   };
 
@@ -631,11 +651,21 @@ class ChatStore {
     const cur = this.state.messagesByChannel[key] ?? [];
     if (cur.some((m) => m.messageId === msg.messageId)) return;
     const nextList = [...cur, msg].sort((a, b) => a.channelSeq - b.channelSeq);
+    const isSelf = this.state.leaves.some((l) => l.leafPub === msg.senderLeaf);
+    const isViewing =
+      this.state.activeTab === "chats" &&
+      this.state.activeServerId === msg.serverId &&
+      this.state.activeChannelId === msg.channelId;
+    const nextUnread =
+      !isSelf && !isViewing
+        ? { ...this.state.unreadByChannel, [key]: (this.state.unreadByChannel[key] ?? 0) + 1 }
+        : this.state.unreadByChannel;
     this.emit({
       messagesByChannel: {
         ...this.state.messagesByChannel,
         [key]: nextList,
       },
+      unreadByChannel: nextUnread,
       channels: this.state.channels.map((ch) =>
         ch.serverId === msg.serverId && ch.channelId === msg.channelId
           ? { ...ch, lastSeq: Math.max(ch.lastSeq, msg.channelSeq) }
@@ -650,28 +680,32 @@ class ChatStore {
   };
 
   selectServer = async (serverId: string) => {
-    const firstCh = this.state.channels.find((c) => c.serverId === serverId);
+    const serverChs = this.state.channels.filter((c) => c.serverId === serverId);
+    const firstCh = serverChs.find((c) => c.kind !== "personal") ?? serverChs[0];
     const nextChId = firstCh?.channelId ?? "";
     this.emit({
       activeServerId: serverId,
       activeChannelId: nextChId,
+      mobileInDetail: false,
       replyTo: null,
       directedTargetLeaf: "",
       allowPlaintextDM: false,
     });
-    if (nextChId) {
-      await this.loadChannelData(serverId, nextChId);
+    if (serverChs.length > 0) {
+      await Promise.all(serverChs.map((c) => this.loadChannelData(c.serverId, c.channelId)));
     }
   };
 
   selectChannel = async (serverId: string, channelId: string) => {
     const ch = this.state.channels.find((c) => c.serverId === serverId && c.channelId === channelId);
+    const key = channelKey(serverId, channelId);
     this.emit({
       activeServerId: serverId,
       activeChannelId: channelId,
       activeLeafPub: ch?.leafPub || this.state.activeLeafPub,
-      activeView: "channel",
-      mobileView: "chat",
+      activeTab: ch?.kind === "personal" ? "moments" : "chats",
+      mobileInDetail: true,
+      unreadByChannel: { ...this.state.unreadByChannel, [key]: 0 },
       replyTo: null,
       directedTargetLeaf: "",
       allowPlaintextDM: false,
@@ -680,15 +714,7 @@ class ChatStore {
   };
 
   openMoments = async () => {
-    this.emit({
-      activeView: "moments",
-      mobileView: "chat",
-      inspectorOpen: false,
-      replyTo: null,
-      directedTargetLeaf: "",
-    });
-    const personal = this.state.channels.filter((c) => c.serverId === this.state.activeServerId && c.kind === "personal");
-    await Promise.all(personal.map((ch) => this.loadChannelData(ch.serverId, ch.channelId)));
+    this.setActiveTab("moments");
   };
 
   mediaDownloadURL = (serverId: string, channelId: string, objectId: string, viewerLeaf: string) => {
@@ -833,7 +859,7 @@ class ChatStore {
       await this.registerLeaf(srv.serverId, l.leafPub).catch(() => undefined);
     }
     await this.refreshAll();
-    this.emit({ activeServerId: srv.serverId, activeModal: null });
+    this.emit({ activeServerId: srv.serverId, activeTab: "chats", mobileInDetail: false, activeModal: null });
     return srv;
   };
 

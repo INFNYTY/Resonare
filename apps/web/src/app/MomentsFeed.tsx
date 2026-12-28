@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
 import { CustomSelect } from "../components/CustomSelect";
+import { IconClose, IconComment, IconEdit, IconImage, IconTrash } from "../components/Icons";
 import { Lightbox } from "../components/Lightbox";
-import type { Translator } from "../i18n";
 import { MarkdownText } from "../components/MarkdownText";
+import type { Translator } from "../i18n";
 import { channelKey, chatStore, type ChannelView, type ChatSnapshot, type MessageView } from "../store/chatStore";
 
 interface MomentsFeedProps {
@@ -22,7 +23,9 @@ function formatMomentTime(ms: number): string {
 }
 
 export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
+  const [composerOpen, setComposerOpen] = useState(false);
   const [draft, setDraft] = useState("");
+  const [openCommentId, setOpenCommentId] = useState<string | null>(null);
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -87,6 +90,7 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
     setDraft("");
     try {
       await chatStore.sendMessage(text, effectivePostFeed.channelId);
+      setComposerOpen(false);
     } catch (err) {
       setDraft(text);
       chatStore.showError(err);
@@ -119,27 +123,39 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
   };
 
   return (
-    <div className="app-stream">
+    <div className="app-stream app-pane-enter">
       <div className="moments-wrap">
-        {!singleChannel && (
-          <div className="moments-intro">
-            <div>
-              <h2 className="moments-heading">{t("moments.title")}</h2>
-              <p className="moments-sub">{t("moments.subtitle")}</p>
-            </div>
-            {ownFeeds.length === 0 && (
-              <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" onClick={() => chatStore.setModal("channel")}>
-                {t("moments.createOwn")}
-              </button>
-            )}
+        <div className="moments-intro">
+          <div>
+            <h2 className="moments-heading">{singleChannel ? singleChannel.title || singleChannel.slug : t("moments.title")}</h2>
+            <p className="moments-sub">{t("moments.subtitle")}</p>
           </div>
-        )}
+          {effectivePostFeed ? (
+            <button
+              type="button"
+              className="rsr-btn rsr-btn-accent app-btn-sm"
+              onClick={() => setComposerOpen((prev) => !prev)}
+            >
+              {composerOpen ? <IconClose size={14} /> : <IconEdit size={14} />}
+              <span>{composerOpen ? t("common.cancel") : t("moments.newPost")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="rsr-btn rsr-btn-accent app-btn-sm"
+              onClick={() => chatStore.setModal("channel")}
+            >
+              {t("moments.createOwn")}
+            </button>
+          )}
+        </div>
 
-        {effectivePostFeed && (
-          <section className="moments-composer">
+        {composerOpen && effectivePostFeed && (
+          <section className="moments-composer app-reveal">
             <textarea
               className="app-composer-input"
               rows={3}
+              autoFocus
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder={t("moments.placeholder")}
@@ -181,7 +197,8 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
                   onChange={(e) => void handleUpload(e.target.files?.[0])}
                 />
                 <button type="button" className="rsr-btn app-btn-sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
-                  {uploading ? t("chat.uploading") : t("chat.attach")}
+                  <IconImage size={14} />
+                  <span>{uploading ? t("chat.uploading") : t("chat.attach")}</span>
                 </button>
               </div>
               <button
@@ -197,7 +214,9 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
         )}
 
         {entries.length === 0 ? (
-          <div className="app-empty">{t("moments.empty")}</div>
+          <div className="app-card-panel app-empty-compact">
+            <span>{t("moments.empty")}</span>
+          </div>
         ) : (
           entries.map((entry) => {
             const { channel, post, comments } = entry;
@@ -205,6 +224,7 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
             const isSelf = myLeafSet.has(post.senderLeaf);
             const imgs = post.attachmentIds ?? [];
             const commentVal = commentDrafts[post.messageId] ?? "";
+            const commentOpen = openCommentId === post.messageId;
             const galleryClass = imgs.length === 1 ? "moments-gallery moments-gallery-1" : "moments-gallery moments-gallery-grid";
 
             return (
@@ -247,44 +267,61 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
                 )}
 
                 <div className="moments-actions">
-                  <span className="moments-time">{t("moments.commentsCount", { count: String(comments.length) })}</span>
+                  <button
+                    type="button"
+                    className={`app-action-chip ${commentOpen ? "app-action-chip-active" : ""}`}
+                    onClick={() => setOpenCommentId(commentOpen ? null : post.messageId)}
+                  >
+                    <IconComment size={14} />
+                    <span>{comments.length > 0 ? t("moments.commentsCount", { count: String(comments.length) }) : t("moments.commentSend")}</span>
+                  </button>
                   {isSelf && (
-                    <button type="button" className="app-link-btn" onClick={() => void chatStore.retractMessage(post).catch(chatStore.showError)}>
-                      {t("chat.retract")}
+                    <button
+                      type="button"
+                      className="app-action-chip"
+                      onClick={() => void chatStore.retractMessage(post).catch(chatStore.showError)}
+                    >
+                      <IconTrash size={14} />
+                      <span>{t("chat.retract")}</span>
                     </button>
                   )}
                 </div>
 
-                <div className="moments-comments">
-                  {comments.map((cm) => (
-                    <div key={cm.messageId} className="moments-comment-row">
-                      <strong className="moments-comment-author">{leafName(cm.senderLeaf)}</strong>
-                      <span className="moments-comment-text">{cm.text}</span>
-                    </div>
-                  ))}
-                  <div className="moments-comment-input-row">
-                    <input
-                      className="app-input moments-comment-input"
-                      value={commentVal}
-                      onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [post.messageId]: e.target.value }))}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void handleComment(entry);
-                        }
-                      }}
-                      placeholder={t("moments.commentPlaceholder")}
-                    />
-                    <button
-                      type="button"
-                      className="rsr-btn app-btn-sm"
-                      disabled={!commentVal.trim()}
-                      onClick={() => void handleComment(entry)}
-                    >
-                      {t("moments.commentSend")}
-                    </button>
+                {(comments.length > 0 || commentOpen) && (
+                  <div className="moments-comments">
+                    {comments.map((cm) => (
+                      <div key={cm.messageId} className="moments-comment-row">
+                        <strong className="moments-comment-author">{leafName(cm.senderLeaf)}</strong>
+                        <span className="moments-comment-text">{cm.text}</span>
+                      </div>
+                    ))}
+                    {commentOpen && (
+                      <div className="moments-comment-input-row app-reveal">
+                        <input
+                          className="app-input moments-comment-input"
+                          autoFocus
+                          value={commentVal}
+                          onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [post.messageId]: e.target.value }))}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleComment(entry);
+                            }
+                          }}
+                          placeholder={t("moments.commentPlaceholder")}
+                        />
+                        <button
+                          type="button"
+                          className="rsr-btn rsr-btn-accent app-btn-sm"
+                          disabled={!commentVal.trim()}
+                          onClick={() => void handleComment(entry)}
+                        >
+                          {t("moments.commentSend")}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </div>
+                )}
               </article>
             );
           })

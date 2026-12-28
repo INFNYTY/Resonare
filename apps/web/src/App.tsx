@@ -29,10 +29,10 @@ export function App() {
   if (view === "poc") {
     return <PocHost onBack={() => setView("workbench")} />;
   }
-  return <ChatHost onOpenWorkbench={() => setView("workbench")} />;
+  return <ChatHost />;
 }
 
-function ChatHost({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
+function ChatHost() {
   const snap = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot);
   const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
 
@@ -61,7 +61,7 @@ function ChatHost({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
     );
   }
 
-  return <ChatWorkspace snap={snap} t={t} onOpenWorkbench={onOpenWorkbench} />;
+  return <ChatWorkspace snap={snap} t={t} />;
 }
 
 function LeafLoginView({ t, toast }: { t: ReturnType<typeof createTranslator>; toast: string | null }) {

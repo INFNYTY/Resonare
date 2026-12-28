@@ -1,20 +1,47 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CustomSelect } from "../components/CustomSelect";
+import {
+  IconBack,
+  IconChat,
+  IconContacts,
+  IconGlobe,
+  IconHash,
+  IconImage,
+  IconInfo,
+  IconLock,
+  IconMe,
+  IconMoments,
+  IconMoon,
+  IconPlus,
+  IconReply,
+  IconSend,
+  IconSun,
+  IconSync,
+  IconTrash,
+  IconWhisper,
+} from "../components/Icons";
 import { Lightbox } from "../components/Lightbox";
 import { Logo } from "../components/Logo";
 import { MarkdownText } from "../components/MarkdownText";
+import { ProfileSheet } from "../components/ProfileSheet";
 import type { Translator } from "../i18n";
-import { channelKey, chatStore, type ChannelView, type ChatSnapshot } from "../store/chatStore";
+import { channelKey, chatStore, type AppTab, type ChannelView, type ChatSnapshot, type MessageView } from "../store/chatStore";
 import { CardRenderer } from "../stylepacks/CardRenderer";
+import { ContactsPane } from "./ContactsPane";
 import { InspectorDrawer } from "./InspectorDrawer";
+import { MePane } from "./MePane";
 import { Modals } from "./Modals";
 import { MomentsFeed } from "./MomentsFeed";
 
 interface ChatWorkspaceProps {
   snap: ChatSnapshot;
   t: Translator;
-  onOpenWorkbench: () => void;
 }
+
+type InboxFilter = "all" | "groups" | "dm";
+
+const ADD_SERVER_VALUE = "__add_server__";
+const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
 function formatTime(ms: number): string {
   if (!ms) return "";
@@ -22,24 +49,107 @@ function formatTime(ms: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) {
+function dayKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function formatDateDivider(ms: number, t: Translator): string {
+  if (!ms) return "";
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const target = new Date(ms);
+  const targetDay = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  if (targetDay === today) return t("chat.today");
+  if (targetDay === today - 86400000) return t("chat.yesterday");
+  return `${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+}
+
+function formatInboxTime(ms: number): string {
+  if (!ms) return "";
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const d = new Date(ms);
+  const dDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  if (dDay === today) return formatTime(ms);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function previewText(msg: MessageView | undefined, t: Translator): string {
+  if (!msg) return t("inbox.noMessagesYet");
+  if (msg.retracted) return t("chat.retracted");
+  if (msg.card) return `[${t("chat.cardFallback")}]`;
+  if (msg.text) return msg.text.replace(/\s+/g, " ").trim();
+  if (msg.attachmentIds && msg.attachmentIds.length > 0) return `[${t("chat.imageAlt")}]`;
+  return t("inbox.noMessagesYet");
+}
+
+function isCoarsePointer(): boolean {
+  try {
+    return window.matchMedia("(pointer: coarse)").matches;
+  } catch {
+    return false;
+  }
+}
+
+export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const [draft, setDraft] = useState("");
+  const [filter, setFilter] = useState<InboxFilter>("all");
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [selectedMsgId, setSelectedMsgId] = useState<string | null>(null);
+  const [profileLeaf, setProfileLeaf] = useState<string | null>(null);
+
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const plusRef = useRef<HTMLDivElement | null>(null);
+  const lastKeyRef = useRef<string>("");
 
   const activeServer = snap.servers.find((s) => s.serverId === snap.activeServerId);
   const serverChannels = snap.channels.filter((c) => c.serverId === snap.activeServerId);
-  const activeChannel = snap.activeView === "moments" ? undefined : serverChannels.find((c) => c.channelId === snap.activeChannelId);
+  const chatChannels = serverChannels.filter((c) => c.kind !== "personal");
+  const activeChannel =
+    snap.activeTab === "chats" ? chatChannels.find((c) => c.channelId === snap.activeChannelId) : undefined;
   const activeKey = activeChannel ? channelKey(activeChannel.serverId, activeChannel.channelId) : "";
   const messages = activeKey ? snap.messagesByChannel[activeKey] ?? [] : [];
   const members = activeKey ? snap.membersByChannel[activeKey] ?? [] : [];
   const staged = activeChannel ? snap.pendingAttachments.filter((a) => a.channelId === activeChannel.channelId) : [];
 
   const isDM = activeChannel?.kind === "dm";
-  const isPersonal = activeChannel?.kind === "personal";
   const dmDowngraded = Boolean(isDM && activeServer?.policy && !activeServer.policy.dm_e2ee);
   const dmE2EE = Boolean(isDM && !dmDowngraded);
+
+  const totalUnread = useMemo(
+    () => Object.values(snap.unreadByChannel).reduce((sum, n) => sum + n, 0),
+    [snap.unreadByChannel],
+  );
+  const pendingCount = snap.pendingDMRequests.length;
+
+  useEffect(() => {
+    const el = streamRef.current;
+    if (!el || snap.activeTab !== "chats" || !activeChannel) return;
+    const channelChanged = lastKeyRef.current !== activeKey;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    if (channelChanged || nearBottom) {
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: channelChanged ? "auto" : "smooth",
+      });
+    }
+    lastKeyRef.current = activeKey;
+  }, [activeKey, messages.length, snap.activeTab, activeChannel]);
+
+  useEffect(() => {
+    if (!plusOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (plusRef.current && !plusRef.current.contains(e.target as Node)) {
+        setPlusOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [plusOpen]);
 
   const leafName = (pub: string) => {
     const local = snap.leaves.find((l) => l.leafPub === pub);
@@ -50,14 +160,28 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
   };
 
   const myLeafSet = new Set(snap.leaves.map((l) => l.leafPub));
-  const activeLeaf = snap.leaves.find((l) => l.leafPub === snap.activeLeafPub);
 
-  const grouped: Array<{ label: string; items: ChannelView[] }> = [
-    { label: t("nav.sectionPublic"), items: serverChannels.filter((c) => c.kind === "public") },
-    { label: t("nav.sectionPrivate"), items: serverChannels.filter((c) => c.kind === "private") },
-    { label: t("nav.sectionDM"), items: serverChannels.filter((c) => c.kind === "dm") },
-    { label: t("nav.sectionPersonal"), items: serverChannels.filter((c) => c.kind === "personal") },
-  ].filter((g) => g.items.length > 0);
+  const filteredConversations = useMemo(() => {
+    const base = chatChannels.filter((ch) => {
+      if (filter === "groups") return ch.kind === "public" || ch.kind === "private";
+      if (filter === "dm") return ch.kind === "dm";
+      return true;
+    });
+    return base
+      .map((ch) => {
+        const key = channelKey(ch.serverId, ch.channelId);
+        const list = snap.messagesByChannel[key] ?? [];
+        const last = list.length > 0 ? list[list.length - 1] : undefined;
+        return {
+          channel: ch,
+          key,
+          last,
+          lastTime: last?.serverTimeMs ?? 0,
+          unread: snap.unreadByChannel[key] ?? 0,
+        };
+      })
+      .sort((a, b) => b.lastTime - a.lastTime || a.channel.title.localeCompare(b.channel.title));
+  }, [chatChannels, filter, snap.messagesByChannel, snap.unreadByChannel]);
 
   const handleSend = async () => {
     const text = draft.trim();
@@ -84,26 +208,90 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
     }
   };
 
+  const handleServerPick = (val: string) => {
+    if (val === ADD_SERVER_VALUE) {
+      chatStore.setModal("server");
+      return;
+    }
+    void chatStore.selectServer(val);
+  };
+
+  const renderChannelAvatar = (ch: ChannelView) => {
+    if (ch.kind === "private") {
+      return (
+        <div className="app-conv-avatar app-conv-avatar-private">
+          <IconLock size={17} />
+        </div>
+      );
+    }
+    if (ch.kind === "dm") {
+      return (
+        <div className="app-conv-avatar app-conv-avatar-dm">
+          {(ch.title || ch.slug || "D").slice(0, 1).toUpperCase()}
+        </div>
+      );
+    }
+    return (
+      <div className="app-conv-avatar">
+        <IconHash size={17} />
+      </div>
+    );
+  };
+
+  const navTabs: Array<{ id: AppTab; label: string; icon: React.ReactNode; badge: number }> = [
+    { id: "chats", label: t("tabs.chats"), icon: <IconChat size={20} />, badge: totalUnread },
+    { id: "moments", label: t("tabs.moments"), icon: <IconMoments size={20} />, badge: 0 },
+    { id: "contacts", label: t("tabs.contacts"), icon: <IconContacts size={20} />, badge: pendingCount },
+    { id: "me", label: t("tabs.me"), icon: <IconMe size={20} />, badge: 0 },
+  ];
+
   const shellClasses = [
     "app-shell",
+    snap.activeTab !== "chats" ? "app-shell-single" : "",
     snap.inspectorOpen && activeChannel ? "app-shell-inspector" : "",
-    snap.mobileView === "chat" ? "app-shell-chat" : "",
+    snap.activeTab === "chats" && snap.mobileInDetail ? "app-shell-chat" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
+  const serverOptions = [
+    ...snap.servers.map((srv) => ({
+      value: srv.serverId,
+      label: srv.hostServer,
+      meta: srv.connected ? t("nav.connected") : t("nav.offline"),
+    })),
+    { value: ADD_SERVER_VALUE, label: `+ ${t("nav.addServer")}` },
+  ];
+
+  const showMobileTabbar = !(snap.activeTab === "chats" && snap.mobileInDetail);
+
   return (
     <div className={shellClasses}>
       <nav className="app-rail">
-        <button type="button" className="app-rail-btn" onClick={onOpenWorkbench} title={t("nav.workbench")}>
+        <div className="app-rail-logo" title={t("brand.name")}>
           <Logo size={26} />
-        </button>
+        </div>
+
+        {navTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            className={`app-rail-btn ${snap.activeTab === tab.id ? "app-rail-btn-active" : ""}`}
+            onClick={() => chatStore.setActiveTab(tab.id)}
+            title={tab.label}
+          >
+            {tab.icon}
+            {tab.badge > 0 && <span className="app-rail-badge">{tab.badge > 99 ? "99+" : tab.badge}</span>}
+          </button>
+        ))}
+
+        <div className="app-rail-divider" />
 
         {snap.servers.map((srv) => (
           <button
             key={srv.serverId}
             type="button"
-            className={`app-rail-btn ${srv.serverId === snap.activeServerId ? "app-rail-btn-active" : ""}`}
+            className={`app-rail-btn app-rail-server ${srv.serverId === snap.activeServerId ? "app-rail-server-active" : ""}`}
             onClick={() => void chatStore.selectServer(srv.serverId)}
             title={srv.hostServer}
           >
@@ -113,363 +301,556 @@ export function ChatWorkspace({ snap, t, onOpenWorkbench }: ChatWorkspaceProps) 
         ))}
 
         <button type="button" className="app-rail-btn" onClick={() => chatStore.setModal("server")} title={t("nav.addServer")}>
-          +
+          <IconPlus size={18} />
         </button>
 
         <div className="app-rail-spacer" />
 
         <button type="button" className="app-rail-btn" onClick={chatStore.toggleLocale} title={t("wb.locale.switch")}>
-          {t("wb.locale.switch")}
+          <IconGlobe size={18} />
         </button>
-        <button type="button" className="app-rail-btn" onClick={chatStore.toggleTheme} title={snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}>
-          {snap.theme === "light" ? "☾" : "☀"}
+        <button
+          type="button"
+          className="app-rail-btn"
+          onClick={chatStore.toggleTheme}
+          title={snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}
+        >
+          {snap.theme === "light" ? <IconMoon size={18} /> : <IconSun size={18} />}
         </button>
       </nav>
 
-      <aside className="app-sidebar">
-        <div className="app-sidebar-head">
-          <div className="app-sidebar-title">
-            <span className="app-sidebar-host">{activeServer?.hostServer ?? t("brand.name")}</span>
-            <span className="app-sidebar-status">
-              {activeServer?.connected ? t("nav.connected") : t("nav.offline")}
-            </span>
-          </div>
-          <button type="button" className="rsr-btn app-icon-btn" onClick={() => chatStore.setModal("channel")} title={t("nav.newChannel")}>
-            +
-          </button>
-        </div>
-
-        <div className="app-sidebar-scroll">
-          <div>
+      {snap.activeTab === "chats" && (
+        <aside className="app-sidebar">
+          <div className="app-sidebar-head">
+            <div className="app-server-picker">
+              <CustomSelect
+                variant="pill"
+                value={snap.activeServerId}
+                options={serverOptions}
+                onChange={handleServerPick}
+                title={activeServer?.hostServer}
+              />
+              <span className={`app-status-dot ${activeServer?.connected ? "app-status-dot-on" : "app-status-dot-off"}`} />
+            </div>
             <button
               type="button"
-              className={`app-nav-item ${snap.activeView === "moments" ? "app-nav-item-active" : ""}`}
-              onClick={() => void chatStore.openMoments()}
+              className="rsr-btn app-icon-round"
+              onClick={() => chatStore.setModal("channel")}
+              title={t("nav.newChannel")}
+              aria-label={t("nav.newChannel")}
             >
-              <span className="app-nav-name">{t("nav.moments")}</span>
+              <IconPlus size={17} />
             </button>
           </div>
-          {grouped.length === 0 ? (
-            <div style={{ padding: "20px 10px", fontSize: 12.5, color: "var(--rsr-text-muted)" }}>
-              {t("nav.noChannels")}
-            </div>
-          ) : (
-            grouped.map((group) => (
-              <div key={group.label}>
-                <div className="app-nav-group-label">{group.label}</div>
-                {group.items.map((ch) => (
+
+          <div className="app-filter-bar">
+            {(["all", "groups", "dm"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={`app-filter-pill ${filter === f ? "app-filter-pill-active" : ""}`}
+                onClick={() => setFilter(f)}
+              >
+                {f === "all" ? t("inbox.filterAll") : f === "groups" ? t("inbox.filterGroups") : t("inbox.filterDM")}
+              </button>
+            ))}
+          </div>
+
+          <div className="app-sidebar-scroll">
+            {filteredConversations.length === 0 ? (
+              <div className="app-inbox-empty">
+                <span>{t("nav.noChannels")}</span>
+                <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" onClick={() => chatStore.setModal("channel")}>
+                  <IconPlus size={14} />
+                  <span>{t("nav.newChannel")}</span>
+                </button>
+              </div>
+            ) : (
+              filteredConversations.map(({ channel: ch, last, lastTime, unread }) => {
+                const isActive = ch.channelId === snap.activeChannelId;
+                return (
                   <button
                     key={ch.channelId}
                     type="button"
-                    className={`app-nav-item ${snap.activeView === "channel" && ch.channelId === snap.activeChannelId ? "app-nav-item-active" : ""}`}
+                    className={`app-conv-item ${isActive ? "app-conv-item-active" : ""}`}
                     onClick={() => void chatStore.selectChannel(ch.serverId, ch.channelId)}
                   >
-                    <span className="app-nav-name">
-                      {ch.kind === "dm" ? "" : "# "}
-                      {ch.title || ch.slug}
-                    </span>
-                    {ch.kind === "private" && <span className="app-nav-badge">{t("wb.nav.privateBadge")}</span>}
+                    {renderChannelAvatar(ch)}
+                    <div className="app-conv-body">
+                      <div className="app-conv-top">
+                        <span className="app-conv-title">{ch.title || ch.slug}</span>
+                        <span className="app-conv-time">{formatInboxTime(lastTime)}</span>
+                      </div>
+                      <div className="app-conv-bottom">
+                        <span className="app-conv-preview">{previewText(last, t)}</span>
+                        {unread > 0 && <span className="app-unread-badge">{unread > 99 ? "99+" : unread}</span>}
+                      </div>
+                    </div>
                   </button>
-                ))}
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="app-sidebar-foot">
-          <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setModal("identity")}>
-            {t("nav.identities")}
-          </button>
-          <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setModal("contacts")}>
-            {t("nav.contacts")}
-          </button>
-          <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setModal("styles")}>
-            {t("nav.styles")}
-          </button>
-          <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setModal("backup")}>
-            {t("nav.backup")}
-          </button>
-        </div>
-      </aside>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
 
       <main className="app-stage">
-        <header className="app-header">
-          <div className="app-header-left">
-            <button type="button" className="rsr-btn app-btn-sm app-mobile-only" onClick={() => chatStore.setMobileView("list")}>
-              {t("common.back")}
-            </button>
-            <h1 className="app-header-title">
-              {snap.activeView === "moments"
-                ? t("moments.title")
-                : activeChannel
-                  ? `${activeChannel.kind === "dm" ? "" : "# "}${activeChannel.title || activeChannel.slug}`
-                  : t("brand.name")}
-            </h1>
-            {dmE2EE && <span className="app-header-lock">E2EE</span>}
-          </div>
-
-          {activeChannel && (
-            <div className="app-header-actions">
-              <button
-                type="button"
-                className="rsr-btn app-icon-btn"
-                onClick={() =>
-                  void chatStore
-                    .syncChannel(activeChannel.serverId, activeChannel.channelId)
-                    .then((r) => chatStore.showToast(t("toast.synced", { count: String(r.inserted) })))
-                    .catch(chatStore.showError)
-                }
-              >
-                {t("chat.sync")}
-              </button>
-              <button
-                type="button"
-                className={`rsr-btn app-icon-btn ${snap.inspectorOpen ? "rsr-btn-accent" : ""}`}
-                onClick={() => chatStore.setInspectorOpen(!snap.inspectorOpen)}
-                title={t("wb.header.details")}
-              >
-                ⓘ
-              </button>
-            </div>
-          )}
-        </header>
-
-        {activeServer && !activeServer.connected && (
-          <div className="app-alert-bar app-alert-danger">
-            <span>{t("alert.disconnected")}</span>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
-              {t("poc.reconnect")}
-            </button>
-          </div>
-        )}
-
-        {dmDowngraded && (
-          <div className="app-alert-bar">
-            <span>{t("alert.dmPolicyDowngrade")}</span>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setAllowPlaintextDM(!snap.allowPlaintextDM)}>
-              {t("alert.allowPlaintextOnce")}
-            </button>
-          </div>
-        )}
-
-        {snap.bannedNotice && (
-          <div className="app-alert-bar app-alert-danger">
-            <span>{t("alert.banned")}</span>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.dismissBannedNotice}>
-              {t("common.close")}
-            </button>
-          </div>
-        )}
-
-        {snap.activeView === "moments" || isPersonal ? (
-          <MomentsFeed snap={snap} singleChannel={isPersonal ? activeChannel : undefined} t={t} />
-        ) : !activeChannel ? (
-          <div className="app-empty">
-            <Logo size={48} />
-            <strong style={{ color: "var(--rsr-text-primary)" }}>{t("chat.emptyTitle")}</strong>
-            <span style={{ fontSize: 13 }}>{t("chat.emptySubtitle")}</span>
-          </div>
+        {snap.activeTab === "moments" ? (
+          <>
+            <header className="app-header">
+              <div className="app-header-left">
+                <h1 className="app-header-title">{t("tabs.moments")}</h1>
+              </div>
+            </header>
+            <MomentsFeed snap={snap} singleChannel={undefined} t={t} />
+          </>
+        ) : snap.activeTab === "contacts" ? (
+          <>
+            <header className="app-header">
+              <div className="app-header-left">
+                <h1 className="app-header-title">{t("tabs.contacts")}</h1>
+              </div>
+            </header>
+            <ContactsPane snap={snap} t={t} />
+          </>
+        ) : snap.activeTab === "me" ? (
+          <>
+            <header className="app-header">
+              <div className="app-header-left">
+                <h1 className="app-header-title">{t("tabs.me")}</h1>
+              </div>
+            </header>
+            <MePane snap={snap} t={t} />
+          </>
         ) : (
           <>
-            <div className="app-stream">
-              <div className="app-stream-inner">
-                {messages.length === 0 ? (
-                  <div className="app-empty">{t("chat.noMessages")}</div>
-                ) : (
-                  messages.map((msg) => {
-                    const isSelf = myLeafSet.has(msg.senderLeaf);
-                    const senderName = leafName(msg.senderLeaf);
-                    const replyTarget = msg.replyTo ? messages.find((m) => m.messageId === msg.replyTo) : undefined;
-                    return (
-                      <div key={msg.messageId || String(msg.channelSeq)} className={`app-msg-row ${isSelf ? "app-msg-row-self" : ""}`}>
-                        <div className={`app-avatar ${isSelf ? "app-avatar-self" : ""}`}>
-                          {senderName.slice(0, 1).toUpperCase()}
-                        </div>
-                        <div className={`app-msg-col ${isSelf ? "app-msg-col-self" : ""}`}>
-                          <div className="app-msg-meta">
-                            <span className="app-msg-sender">{senderName}</span>
-                            <span>{formatTime(msg.serverTimeMs)}</span>
-                          </div>
-
-                          {msg.retracted ? (
-                            <div className={`app-bubble ${isSelf ? "app-bubble-self" : ""}`}>
-                              <span className="app-retracted">{t("chat.retracted")}</span>
-                            </div>
-                          ) : msg.card ? (
-                            <CardRenderer
-                              card={msg.card}
-                              templates={snap.resolvedStyle.cardTemplates}
-                              t={t}
-                              onAcceptSync={(offerHex) =>
-                                void chatStore
-                                  .acceptSyncOffer(offerHex)
-                                  .then((n) => chatStore.showToast(t("chat.syncDone", { count: String(n) })))
-                                  .catch(chatStore.showError)
-                              }
-                              onSaveContact={(cardText) =>
-                                void chatStore
-                                  .importContactCard(msg.serverId, cardText)
-                                  .then(() => chatStore.showToast(t("toast.contactSaved")))
-                                  .catch(chatStore.showError)
-                              }
-                              onStartDM={(leafPub) => void chatStore.requestDM(msg.serverId, leafPub).catch(chatStore.showError)}
-                              onCopy={(val) => {
-                                void navigator.clipboard?.writeText(val);
-                                chatStore.showToast(t("common.copied"));
-                              }}
-                              onSendCommand={(val) => void chatStore.sendMessage(val).catch(chatStore.showError)}
-                            />
-                          ) : (
-                            <div className={`app-bubble ${isSelf ? "app-bubble-self" : ""} ${msg.targetLeaf ? "app-bubble-directed" : ""}`}>
-                              {msg.targetLeaf && <span className="app-directed-pill">{t("chat.directedLabel")}</span>}
-                              {replyTarget && (
-                                <div className="app-reply-ref">
-                                  {leafName(replyTarget.senderLeaf)}: {replyTarget.text.slice(0, 60)}
-                                </div>
-                              )}
-                              {msg.text && <MarkdownText text={msg.text} />}
-                              {msg.attachmentIds && msg.attachmentIds.length > 0 && (
-                                <div className="app-bubble-media">
-                                  {msg.attachmentIds.map((oid) => {
-                                    const url = chatStore.mediaDownloadURL(msg.serverId, msg.channelId, oid, activeChannel.leafPub);
-                                    return (
-                                      <img
-                                        key={oid}
-                                        src={url}
-                                        alt={t("chat.imageAlt")}
-                                        className="app-bubble-img"
-                                        loading="lazy"
-                                        onClick={() => setLightboxSrc(url)}
-                                      />
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {!msg.retracted && (
-                            <div className="app-msg-actions">
-                              <button type="button" className="app-link-btn" onClick={() => chatStore.setReplyTo(msg)}>
-                                {t("chat.reply")}
-                              </button>
-                              {!isSelf && !isDM && (
-                                <button type="button" className="app-link-btn" onClick={() => chatStore.setDirectedTarget(msg.senderLeaf)}>
-                                  {t("chat.directed")}
-                                </button>
-                              )}
-                              {isSelf && (
-                                <button type="button" className="app-link-btn" onClick={() => void chatStore.retractMessage(msg).catch(chatStore.showError)}>
-                                  {t("chat.retract")}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
+            <header className="app-header">
+              <div className="app-header-left">
+                <button
+                  type="button"
+                  className="rsr-btn app-icon-round app-mobile-only"
+                  onClick={chatStore.exitMobileDetail}
+                  aria-label={t("common.back")}
+                >
+                  <IconBack size={18} />
+                </button>
+                <h1 className="app-header-title">
+                  {activeChannel
+                    ? activeChannel.title || activeChannel.slug
+                    : t("brand.name")}
+                </h1>
+                {dmE2EE && <span className="app-header-lock">E2EE</span>}
               </div>
-            </div>
 
-            <div className="app-composer-wrap">
-              <div className="app-composer">
-                {(snap.replyTo || snap.directedTargetLeaf) && (
-                  <div className="app-composer-chips">
-                    {snap.replyTo && (
-                      <span className="app-chip">
-                        {t("chat.replyingTo", { text: snap.replyTo.text.slice(0, 32) })}
-                        <button type="button" className="app-link-btn" onClick={() => chatStore.setReplyTo(null)}>×</button>
-                      </span>
-                    )}
-                    {snap.directedTargetLeaf && (
-                      <span className="app-chip">
-                        {t("chat.directedTo", { leaf: leafName(snap.directedTargetLeaf) })}
-                        <button type="button" className="app-link-btn" onClick={() => chatStore.setDirectedTarget("")}>×</button>
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {staged.length > 0 && (
-                  <div className="app-staged-grid">
-                    {staged.map((att) => (
-                      <div key={att.objectId} className="app-staged-item">
-                        <img src={att.previewUrl} alt={t("chat.imageAlt")} className="app-staged-img" />
-                        <button
-                          type="button"
-                          className="app-staged-remove"
-                          onClick={() => chatStore.removePendingAttachment(att.objectId)}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <textarea
-                  className="app-composer-input"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSend();
-                    }
-                  }}
-                  placeholder={t("chat.composerPlaceholder", { leaf: activeLeaf?.displayName ?? t("chat.noLeaf") })}
-                />
-
-                <div className="app-composer-bar">
-                  <div className="app-composer-tools">
-                    <CustomSelect
-                      variant="pill"
-                      placement="up"
-                      value={snap.activeLeafPub}
-                      options={snap.leaves.map((l) => {
-                        const joined = members.some((m) => m.leafPub === l.leafPub);
-                        return {
-                          value: l.leafPub,
-                          label: l.displayName,
-                          meta: activeChannel?.kind === "public" && !joined ? t("chat.personaUnjoined") : undefined,
-                        };
-                      })}
-                      onChange={chatStore.setActiveLeaf}
-                      title={t("wb.composer.switchTitle")}
-                    />
-                    <input
-                      ref={fileRef}
-                      type="file"
-                      accept="image/*"
-                      style={{ display: "none" }}
-                      onChange={(e) => void handleUpload(e.target.files?.[0])}
-                    />
-                    <button type="button" className="rsr-btn app-btn-sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
-                      {uploading ? t("chat.uploading") : t("chat.attach")}
-                    </button>
-                    {!isDM && (
-                      <button
-                        type="button"
-                        className="rsr-btn app-btn-sm"
-                        onClick={() => void chatStore.issueSyncOffer(snap.directedTargetLeaf).catch(chatStore.showError)}
-                      >
-                        {t("chat.syncOfferBtn")}
-                      </button>
-                    )}
-                  </div>
-                  <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!draft.trim() && staged.length === 0} onClick={() => void handleSend()}>
-                    {t("chat.send")}
+              {activeChannel && (
+                <div className="app-header-actions">
+                  <button
+                    type="button"
+                    className={`rsr-btn app-icon-round ${snap.inspectorOpen ? "rsr-btn-accent" : ""}`}
+                    onClick={() => chatStore.setInspectorOpen(!snap.inspectorOpen)}
+                    title={t("wb.header.details")}
+                    aria-label={t("wb.header.details")}
+                  >
+                    <IconInfo size={18} />
                   </button>
                 </div>
+              )}
+            </header>
+
+            {activeServer && !activeServer.connected && (
+              <div className="app-alert-bar app-alert-danger">
+                <span>{t("alert.disconnected")}</span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
+                  {t("poc.reconnect")}
+                </button>
               </div>
-            </div>
+            )}
+
+            {dmDowngraded && (
+              <div className="app-alert-bar">
+                <span>{t("alert.dmPolicyDowngrade")}</span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setAllowPlaintextDM(!snap.allowPlaintextDM)}>
+                  {t("alert.allowPlaintextOnce")}
+                </button>
+              </div>
+            )}
+
+            {snap.bannedNotice && (
+              <div className="app-alert-bar app-alert-danger">
+                <span>{t("alert.banned")}</span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.dismissBannedNotice}>
+                  {t("common.close")}
+                </button>
+              </div>
+            )}
+
+            {!activeChannel ? (
+              <div className="app-empty">
+                <Logo size={48} />
+                <strong style={{ color: "var(--rsr-text-primary)" }}>{t("chat.emptyTitle")}</strong>
+                <span style={{ fontSize: 13 }}>{t("chat.emptySubtitle")}</span>
+              </div>
+            ) : (
+              <>
+                <div ref={streamRef} className="app-stream" onClick={() => setSelectedMsgId(null)}>
+                  <div className="app-stream-inner">
+                    {messages.length === 0 ? (
+                      <div className="app-empty">{t("chat.noMessages")}</div>
+                    ) : (
+                      messages.map((msg, idx) => {
+                        const prev = idx > 0 ? messages[idx - 1] : undefined;
+                        const showDate = !prev || dayKey(prev.serverTimeMs) !== dayKey(msg.serverTimeMs);
+                        const isSelf = myLeafSet.has(msg.senderLeaf);
+                        const senderName = leafName(msg.senderLeaf);
+                        const replyTarget = msg.replyTo ? messages.find((m) => m.messageId === msg.replyTo) : undefined;
+                        const grouped =
+                          !showDate &&
+                          Boolean(prev) &&
+                          prev!.senderLeaf === msg.senderLeaf &&
+                          !prev!.retracted &&
+                          !msg.retracted &&
+                          !prev!.card &&
+                          !msg.card &&
+                          !msg.targetLeaf &&
+                          !prev!.targetLeaf &&
+                          msg.serverTimeMs - prev!.serverTimeMs < GROUP_WINDOW_MS;
+                        const actionsOpen = selectedMsgId === msg.messageId;
+
+                        return (
+                          <div key={msg.messageId || String(msg.channelSeq)}>
+                            {showDate && (
+                              <div className="app-date-divider">
+                                <span>{formatDateDivider(msg.serverTimeMs, t)}</span>
+                              </div>
+                            )}
+                            <div
+                              className={`app-msg-row ${isSelf ? "app-msg-row-self" : ""} ${grouped ? "app-msg-row-grouped" : ""} ${actionsOpen ? "app-msg-row-selected" : ""}`}
+                            >
+                              {grouped ? (
+                                <div className="app-avatar-spacer" />
+                              ) : (
+                                <button
+                                  type="button"
+                                  className={`app-avatar app-avatar-btn ${isSelf ? "app-avatar-self" : ""}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setProfileLeaf(msg.senderLeaf);
+                                  }}
+                                >
+                                  {senderName.slice(0, 1).toUpperCase()}
+                                </button>
+                              )}
+
+                              <div className={`app-msg-col ${isSelf ? "app-msg-col-self" : ""}`}>
+                                {!grouped && (
+                                  <div className="app-msg-meta">
+                                    <button
+                                      type="button"
+                                      className="app-msg-sender app-msg-sender-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setProfileLeaf(msg.senderLeaf);
+                                      }}
+                                    >
+                                      {senderName}
+                                    </button>
+                                    <span>{formatTime(msg.serverTimeMs)}</span>
+                                  </div>
+                                )}
+
+                                {msg.retracted ? (
+                                  <div className={`app-bubble ${isSelf ? "app-bubble-self" : ""}`}>
+                                    <span className="app-retracted">{t("chat.retracted")}</span>
+                                  </div>
+                                ) : msg.card ? (
+                                  <CardRenderer
+                                    card={msg.card}
+                                    templates={snap.resolvedStyle.cardTemplates}
+                                    t={t}
+                                    onAcceptSync={(offerHex) =>
+                                      void chatStore
+                                        .acceptSyncOffer(offerHex)
+                                        .then((n) => chatStore.showToast(t("chat.syncDone", { count: String(n) })))
+                                        .catch(chatStore.showError)
+                                    }
+                                    onSaveContact={(cardText) =>
+                                      void chatStore
+                                        .importContactCard(msg.serverId, cardText)
+                                        .then(() => chatStore.showToast(t("toast.contactSaved")))
+                                        .catch(chatStore.showError)
+                                    }
+                                    onStartDM={(leafPub) => void chatStore.requestDM(msg.serverId, leafPub).catch(chatStore.showError)}
+                                    onCopy={(val) => {
+                                      void navigator.clipboard?.writeText(val);
+                                      chatStore.showToast(t("common.copied"));
+                                    }}
+                                    onSendCommand={(val) => void chatStore.sendMessage(val).catch(chatStore.showError)}
+                                  />
+                                ) : (
+                                  <div
+                                    className={`app-bubble ${isSelf ? "app-bubble-self" : ""} ${msg.targetLeaf ? "app-bubble-directed" : ""}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedMsgId(actionsOpen ? null : msg.messageId);
+                                    }}
+                                  >
+                                    {msg.targetLeaf && <span className="app-directed-pill">{t("chat.directedLabel")}</span>}
+                                    {replyTarget && (
+                                      <div className="app-reply-ref">
+                                        {leafName(replyTarget.senderLeaf)}: {replyTarget.text.slice(0, 60)}
+                                      </div>
+                                    )}
+                                    {msg.text && <MarkdownText text={msg.text} />}
+                                    {msg.attachmentIds && msg.attachmentIds.length > 0 && (
+                                      <div className="app-bubble-media">
+                                        {msg.attachmentIds.map((oid) => {
+                                          const url = chatStore.mediaDownloadURL(msg.serverId, msg.channelId, oid, activeChannel.leafPub);
+                                          return (
+                                            <img
+                                              key={oid}
+                                              src={url}
+                                              alt={t("chat.imageAlt")}
+                                              className="app-bubble-img"
+                                              loading="lazy"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setLightboxSrc(url);
+                                              }}
+                                            />
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {!msg.retracted && (
+                                  <div className={`app-msg-actions ${actionsOpen ? "app-msg-actions-open" : ""}`} onClick={(e) => e.stopPropagation()}>
+                                    <button
+                                      type="button"
+                                      className="app-action-chip"
+                                      onClick={() => {
+                                        chatStore.setReplyTo(msg);
+                                        setSelectedMsgId(null);
+                                      }}
+                                    >
+                                      <IconReply size={12} />
+                                      <span>{t("chat.reply")}</span>
+                                    </button>
+                                    {!isSelf && !isDM && (
+                                      <button
+                                        type="button"
+                                        className="app-action-chip"
+                                        onClick={() => {
+                                          chatStore.setDirectedTarget(msg.senderLeaf);
+                                          setSelectedMsgId(null);
+                                        }}
+                                      >
+                                        <IconWhisper size={12} />
+                                        <span>{t("chat.directed")}</span>
+                                      </button>
+                                    )}
+                                    {isSelf && (
+                                      <button
+                                        type="button"
+                                        className="app-action-chip"
+                                        onClick={() => {
+                                          void chatStore.retractMessage(msg).catch(chatStore.showError);
+                                          setSelectedMsgId(null);
+                                        }}
+                                      >
+                                        <IconTrash size={12} />
+                                        <span>{t("chat.retract")}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                <div className="app-composer-wrap">
+                  <div className="app-composer">
+                    {(snap.replyTo || snap.directedTargetLeaf) && (
+                      <div className="app-composer-chips">
+                        {snap.replyTo && (
+                          <span className="app-chip">
+                            {t("chat.replyingTo", { text: snap.replyTo.text.slice(0, 32) })}
+                            <button type="button" className="app-link-btn" onClick={() => chatStore.setReplyTo(null)}>×</button>
+                          </span>
+                        )}
+                        {snap.directedTargetLeaf && (
+                          <span className="app-chip">
+                            {t("chat.directedTo", { leaf: leafName(snap.directedTargetLeaf) })}
+                            <button type="button" className="app-link-btn" onClick={() => chatStore.setDirectedTarget("")}>×</button>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {staged.length > 0 && (
+                      <div className="app-staged-grid">
+                        {staged.map((att) => (
+                          <div key={att.objectId} className="app-staged-item">
+                            <img src={att.previewUrl} alt={t("chat.imageAlt")} className="app-staged-img" />
+                            <button
+                              type="button"
+                              className="app-staged-remove"
+                              onClick={() => chatStore.removePendingAttachment(att.objectId)}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="app-composer-row">
+                      <CustomSelect
+                        variant="pill"
+                        placement="up"
+                        value={snap.activeLeafPub}
+                        options={snap.leaves.map((l) => {
+                          const joined = members.some((m) => m.leafPub === l.leafPub);
+                          return {
+                            value: l.leafPub,
+                            label: l.displayName,
+                            meta: activeChannel.kind === "public" && !joined ? t("chat.personaUnjoined") : undefined,
+                          };
+                        })}
+                        onChange={chatStore.setActiveLeaf}
+                        title={t("wb.composer.switchTitle")}
+                      />
+
+                      <div ref={plusRef} className="app-plus-wrap">
+                        <input
+                          ref={fileRef}
+                          type="file"
+                          accept="image/*"
+                          style={{ display: "none" }}
+                          onChange={(e) => void handleUpload(e.target.files?.[0])}
+                        />
+                        <button
+                          type="button"
+                          className={`rsr-btn app-icon-round ${plusOpen ? "rsr-btn-accent" : ""}`}
+                          onClick={() => setPlusOpen((v) => !v)}
+                          aria-label={t("composer.moreTools")}
+                        >
+                          <IconPlus size={17} />
+                        </button>
+                        {plusOpen && (
+                          <div className="app-plus-menu">
+                            <button
+                              type="button"
+                              className="app-plus-item"
+                              disabled={uploading}
+                              onClick={() => {
+                                setPlusOpen(false);
+                                fileRef.current?.click();
+                              }}
+                            >
+                              <IconImage size={16} />
+                              <span>{uploading ? t("chat.uploading") : t("composer.attachImage")}</span>
+                            </button>
+                            {!isDM && (
+                              <button
+                                type="button"
+                                className="app-plus-item"
+                                onClick={() => {
+                                  setPlusOpen(false);
+                                  void chatStore.issueSyncOffer(snap.directedTargetLeaf).catch(chatStore.showError);
+                                }}
+                              >
+                                <IconSync size={16} />
+                                <span>{t("chat.syncOfferBtn")}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="app-plus-item"
+                              onClick={() => {
+                                setPlusOpen(false);
+                                void chatStore
+                                  .syncChannel(activeChannel.serverId, activeChannel.channelId)
+                                  .then((r) => chatStore.showToast(t("toast.synced", { count: String(r.inserted) })))
+                                  .catch(chatStore.showError);
+                              }}
+                            >
+                              <IconSync size={16} />
+                              <span>{t("composer.syncHistory")}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <textarea
+                        className="app-composer-input app-composer-inline"
+                        rows={1}
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey && !isCoarsePointer()) {
+                            e.preventDefault();
+                            void handleSend();
+                          }
+                        }}
+                        placeholder={t("chat.composerPlaceholderCompact")}
+                      />
+
+                      <button
+                        type="button"
+                        className="rsr-btn rsr-btn-accent app-send-btn"
+                        disabled={!draft.trim() && staged.length === 0}
+                        onClick={() => void handleSend()}
+                        aria-label={t("chat.send")}
+                      >
+                        <IconSend size={16} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
           </>
         )}
       </main>
 
+      {showMobileTabbar && (
+        <nav className="app-tabbar" aria-label={t("brand.name")}>
+          {navTabs.map((tab) => {
+            const active = snap.activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={`app-tab-btn ${active ? "app-tab-btn-active" : ""}`}
+                onClick={() => chatStore.setActiveTab(tab.id)}
+              >
+                <span className="app-tab-icon-wrap">
+                  {tab.icon}
+                  {tab.badge > 0 && <span className="app-tab-badge">{tab.badge > 99 ? "99+" : tab.badge}</span>}
+                </span>
+                <span className="app-tab-label">{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
       <InspectorDrawer snap={snap} server={activeServer} channel={activeChannel} members={members} t={t} />
+      <ProfileSheet
+        leafPub={profileLeaf}
+        snap={snap}
+        channel={activeChannel}
+        members={members}
+        t={t}
+        onClose={() => setProfileLeaf(null)}
+      />
       <Modals snap={snap} t={t} />
       <Lightbox
         src={lightboxSrc}

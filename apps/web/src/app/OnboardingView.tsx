@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { IconBack, IconChevronRight, IconGlobe, IconMoon, IconSun } from "../components/Icons";
 import { Logo } from "../components/Logo";
+import { StepDeck } from "../components/StepDeck";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
 
@@ -9,39 +11,38 @@ interface OnboardingProps {
 }
 
 export function OnboardingView({ snap, t }: OnboardingProps) {
-  const [rootLabel, setRootLabel] = useState("");
-  const [leafLabel, setLeafLabel] = useState("");
-  const [leafDisplay, setLeafDisplay] = useState("");
+  const hasIdentity = snap.roots.length > 0 && snap.leaves.length > 0;
+  const [step, setStep] = useState<number>(hasIdentity ? 1 : 0);
+  const [dir, setDir] = useState<"forward" | "backward">("forward");
+  const [displayName, setDisplayName] = useState(snap.leaves[0]?.displayName ?? "");
+  const [rootLabel, setRootLabel] = useState(snap.roots[0]?.label ?? "");
+  const [leafLabel, setLeafLabel] = useState(snap.leaves[0]?.label ?? "");
+  const [showAdvId, setShowAdvId] = useState(false);
   const [inviteCode, setInviteCode] = useState("");
   const [wsUrl, setWsUrl] = useState("");
+  const [showAdvServer, setShowAdvServer] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const firstRoot = snap.roots[0];
   const firstLeaf = snap.leaves[0];
 
-  const handleCreateRoot = async () => {
-    setBusy(true);
-    try {
-      await chatStore.createRoot(rootLabel.trim() || "Primary");
-      setRootLabel("");
-    } catch (err) {
-      chatStore.showError(err);
-    } finally {
-      setBusy(false);
-    }
+  const goStep = (next: number) => {
+    setDir(next > step ? "forward" : "backward");
+    setStep(next);
   };
 
-  const handleCreateLeaf = async () => {
-    if (!firstRoot) return;
+  const handleContinueProfile = async () => {
+    const cleanName = displayName.trim() || "Resonare";
     setBusy(true);
     try {
-      await chatStore.createLeaf(
-        firstRoot.rootPub,
-        leafLabel.trim() || "main",
-        leafDisplay.trim() || "Resonare",
-      );
-      setLeafLabel("");
-      setLeafDisplay("");
+      let root = firstRoot;
+      if (!root) {
+        root = await chatStore.createRoot(rootLabel.trim() || "Primary");
+      }
+      if (!firstLeaf) {
+        await chatStore.createLeaf(root.rootPub, leafLabel.trim() || "main", cleanName);
+      }
+      goStep(1);
     } catch (err) {
       chatStore.showError(err);
     } finally {
@@ -65,120 +66,171 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
     <div className="app-onboarding">
       <div className="app-onboarding-card">
         <div className="app-between">
-          <div className="app-row">
-            <Logo size={36} />
-            <div>
-              <h1 className="app-modal-title">{t("onboarding.title")}</h1>
-              <div style={{ fontSize: 12.5, color: "var(--rsr-text-muted)" }}>{t("brand.name")}</div>
-            </div>
+          <div className="app-row" style={{ gap: 10 }}>
+            <Logo size={34} />
+            <span className="app-onboarding-brand">{t("brand.name")}</span>
           </div>
-          <div className="app-row">
+          <div className="app-row" style={{ gap: 6 }}>
             <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.toggleLocale}>
-              {t("wb.locale.switch")}
+              <IconGlobe size={14} />
+              <span>{t("wb.locale.switch")}</span>
             </button>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.toggleTheme}>
-              {snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}
+            <button
+              type="button"
+              className="rsr-btn app-btn-sm"
+              onClick={chatStore.toggleTheme}
+              title={snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}
+            >
+              {snap.theme === "light" ? <IconMoon size={14} /> : <IconSun size={14} />}
             </button>
           </div>
         </div>
 
-        <p style={{ margin: 0, fontSize: 13.5, color: "var(--rsr-text-secondary)" }}>
-          {t("onboarding.subtitle")}
-        </p>
+        <StepDeck
+          stepIndex={step}
+          direction={dir}
+          totalSteps={2}
+          stepLabels={[t("onboarding.stepLabelProfile"), t("onboarding.stepLabelServer")]}
+        >
+          {step === 0 ? (
+            <div className="app-wizard-slide">
+              <div className="app-wizard-head">
+                <h1 className="app-wizard-title">{t("onboarding.slide1Title")}</h1>
+                <p className="app-wizard-desc">{t("onboarding.slide1Desc")}</p>
+              </div>
 
-        <section className="app-inspector-section">
-          <div className="app-inspector-label">{t("onboarding.stepRoot")}</div>
-          {firstRoot ? (
-            <div className="rsr-badge rsr-badge-ok">
-              {firstRoot.label} · <span className="rsr-mono">{firstRoot.rootPub.slice(0, 12)}</span>
-            </div>
-          ) : (
-            <div className="app-row">
-              <input
-                className="app-input"
-                style={{ flex: 1 }}
-                value={rootLabel}
-                onChange={(e) => setRootLabel(e.target.value)}
-                placeholder={t("onboarding.rootPlaceholder")}
-              />
-              <button type="button" className="rsr-btn rsr-btn-accent" disabled={busy} onClick={() => void handleCreateRoot()}>
-                {t("onboarding.createRoot")}
-              </button>
-            </div>
-          )}
-        </section>
-
-        <section className="app-inspector-section" style={{ opacity: firstRoot ? 1 : 0.55 }}>
-          <div className="app-inspector-label">{t("onboarding.stepLeaf")}</div>
-          {firstLeaf ? (
-            <div className="rsr-badge rsr-badge-ok">
-              {firstLeaf.displayName} · <span className="rsr-mono">{firstLeaf.leafPub.slice(0, 12)}</span>
-            </div>
-          ) : (
-            <>
-              <div className="app-row">
+              <div className="app-field">
+                <label className="app-label">{t("onboarding.leafDisplay")}</label>
                 <input
-                  className="app-input"
-                  style={{ flex: 1 }}
-                  value={leafLabel}
-                  onChange={(e) => setLeafLabel(e.target.value)}
-                  placeholder={t("onboarding.leafLabelPlaceholder")}
-                  disabled={!firstRoot}
-                />
-                <input
-                  className="app-input"
-                  style={{ flex: 1 }}
-                  value={leafDisplay}
-                  onChange={(e) => setLeafDisplay(e.target.value)}
+                  className="app-input app-input-lg"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
                   placeholder={t("onboarding.leafDisplayPlaceholder")}
-                  disabled={!firstRoot}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !busy) void handleContinueProfile();
+                  }}
                 />
               </div>
+
               <button
                 type="button"
-                className="rsr-btn rsr-btn-accent"
-                disabled={!firstRoot || busy}
-                onClick={() => void handleCreateLeaf()}
+                className="app-disclosure-btn"
+                onClick={() => setShowAdvId((prev) => !prev)}
               >
-                {t("onboarding.createLeaf")}
+                <IconChevronRight size={14} className={showAdvId ? "app-chevron-down" : ""} />
+                <span>{t("onboarding.advancedIdentity")}</span>
               </button>
-            </>
+
+              {showAdvId && (
+                <div className="app-disclosure-panel">
+                  <div className="app-field">
+                    <label className="app-label">{t("onboarding.rootLabel")}</label>
+                    <input
+                      className="app-input"
+                      value={rootLabel}
+                      onChange={(e) => setRootLabel(e.target.value)}
+                      placeholder={t("onboarding.rootPlaceholder")}
+                      disabled={Boolean(firstRoot)}
+                    />
+                  </div>
+                  <div className="app-field">
+                    <label className="app-label">{t("onboarding.leafLabel")}</label>
+                    <input
+                      className="app-input"
+                      value={leafLabel}
+                      onChange={(e) => setLeafLabel(e.target.value)}
+                      placeholder={t("onboarding.leafLabelPlaceholder")}
+                      disabled={Boolean(firstLeaf)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="rsr-btn rsr-btn-accent app-btn-lg"
+                disabled={busy}
+                onClick={() => void handleContinueProfile()}
+              >
+                {t("onboarding.continueBtn")}
+              </button>
+
+              <div className="app-wizard-foot">
+                <span>{t("onboarding.restoreHint")}</span>
+                <button type="button" className="app-link-btn app-link-accent" onClick={() => chatStore.setModal("backup")}>
+                  {t("onboarding.restoreAction")}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="app-wizard-slide">
+              <div className="app-wizard-head">
+                <h1 className="app-wizard-title">{t("onboarding.slide2Title")}</h1>
+                <p className="app-wizard-desc">{t("onboarding.slide2Desc")}</p>
+              </div>
+
+              {firstLeaf && (
+                <div className="app-identity-pill">
+                  <span className="app-avatar app-avatar-sm app-avatar-self">
+                    {firstLeaf.displayName.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="app-identity-pill-name">{firstLeaf.displayName}</span>
+                  <span className="rsr-mono app-identity-pill-id">{firstLeaf.leafPub.slice(0, 10)}</span>
+                </div>
+              )}
+
+              <div className="app-field">
+                <label className="app-label">{t("onboarding.inviteCode")}</label>
+                <textarea
+                  className="app-textarea rsr-mono"
+                  rows={3}
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value)}
+                  placeholder="RSON-INVITE-2:..."
+                />
+              </div>
+
+              <button
+                type="button"
+                className="app-disclosure-btn"
+                onClick={() => setShowAdvServer((prev) => !prev)}
+              >
+                <IconChevronRight size={14} className={showAdvServer ? "app-chevron-down" : ""} />
+                <span>{t("onboarding.advancedServer")}</span>
+              </button>
+
+              {showAdvServer && (
+                <div className="app-disclosure-panel">
+                  <div className="app-field">
+                    <label className="app-label">{t("onboarding.wsUrl")}</label>
+                    <input
+                      className="app-input"
+                      value={wsUrl}
+                      onChange={(e) => setWsUrl(e.target.value)}
+                      placeholder={t("onboarding.wsPlaceholder")}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="app-wizard-actions">
+                <button type="button" className="rsr-btn app-btn-lg" onClick={() => goStep(0)}>
+                  <IconBack size={16} />
+                  <span>{t("common.back")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="rsr-btn rsr-btn-accent app-btn-lg"
+                  style={{ flex: 1 }}
+                  disabled={!firstRoot || !inviteCode.trim() || busy}
+                  onClick={() => void handleConnect()}
+                >
+                  {t("onboarding.connect")}
+                </button>
+              </div>
+            </div>
           )}
-        </section>
-
-        <section className="app-inspector-section" style={{ opacity: firstRoot && firstLeaf ? 1 : 0.55 }}>
-          <div className="app-inspector-label">{t("onboarding.stepInvite")}</div>
-          <textarea
-            className="app-textarea rsr-mono"
-            rows={2}
-            value={inviteCode}
-            onChange={(e) => setInviteCode(e.target.value)}
-            placeholder={t("onboarding.inviteCode")}
-            disabled={!firstRoot || !firstLeaf}
-          />
-          <input
-            className="app-input"
-            value={wsUrl}
-            onChange={(e) => setWsUrl(e.target.value)}
-            placeholder={t("onboarding.wsPlaceholder")}
-            disabled={!firstRoot || !firstLeaf}
-          />
-          <button
-            type="button"
-            className="rsr-btn rsr-btn-accent"
-            disabled={!firstRoot || !firstLeaf || !inviteCode.trim() || busy}
-            onClick={() => void handleConnect()}
-          >
-            {t("onboarding.connect")}
-          </button>
-        </section>
-
-        <div className="app-between" style={{ fontSize: 12.5, color: "var(--rsr-text-muted)" }}>
-          <span>{t("onboarding.restoreHint")}</span>
-          <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setModal("backup")}>
-            {t("onboarding.restoreAction")}
-          </button>
-        </div>
+        </StepDeck>
       </div>
     </div>
   );

@@ -132,6 +132,18 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
             <button
               type="button"
               className="rsr-btn app-btn-sm"
+              onClick={() =>
+                void chatStore
+                  .syncChannel(channel.serverId, channel.channelId)
+                  .then((r) => chatStore.showToast(t("toast.synced", { count: String(r.inserted) })))
+                  .catch(chatStore.showError)
+              }
+            >
+              {t("chat.sync")}
+            </button>
+            <button
+              type="button"
+              className="rsr-btn app-btn-sm"
               onClick={() => void chatStore.exportChannelArchive(channel.serverId, channel.channelId, "json").catch(chatStore.showError)}
             >
               {t("inspector.exportJSON")}

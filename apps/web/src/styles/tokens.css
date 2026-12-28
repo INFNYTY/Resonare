@@ -46,6 +46,12 @@
 
   --rsr-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --rsr-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --rsr-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --rsr-ease-spring: cubic-bezier(0.18, 0.9, 0.24, 1.04);
+  --rsr-dur-fast: 150ms;
+  --rsr-dur-normal: 220ms;
+  --rsr-dur-slide: 260ms;
 }
 
 [data-theme="dark"] {
@@ -93,6 +99,16 @@
   box-sizing: border-box;
   scrollbar-width: thin;
   scrollbar-color: var(--rsr-scrollbar-thumb) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 *::-webkit-scrollbar {

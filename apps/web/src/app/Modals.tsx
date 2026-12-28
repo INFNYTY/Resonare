@@ -1,5 +1,16 @@
 import { useState } from "react";
 import { CustomSelect } from "../components/CustomSelect";
+import {
+  IconBack,
+  IconCheck,
+  IconChevronRight,
+  IconClose,
+  IconHash,
+  IconLock,
+  IconMoments,
+  IconShield,
+} from "../components/Icons";
+import { StepDeck } from "../components/StepDeck";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
 import { OFFICIAL_PACK_ID } from "../stylepacks/builtins";
@@ -8,6 +19,15 @@ import { SINGULAR_SLOTS, type SingularSlotName, type StylePackManifest } from ".
 interface ModalsProps {
   snap: ChatSnapshot;
   t: Translator;
+}
+
+function slugifyTitle(input: string): string {
+  return input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9._-]+/g, ".")
+    .replace(/^\.+|\.+$/g, "")
+    .slice(0, 48);
 }
 
 export function Modals({ snap, t }: ModalsProps) {
@@ -21,6 +41,7 @@ export function Modals({ snap, t }: ModalsProps) {
       }}
     >
       <div className="app-modal">
+        <div className="app-sheet-handle" aria-hidden="true" />
         {snap.activeModal === "channel" && <ChannelModal snap={snap} t={t} />}
         {snap.activeModal === "server" && <ServerModal snap={snap} t={t} />}
         {snap.activeModal === "identity" && <IdentityModal snap={snap} t={t} />}
@@ -36,8 +57,8 @@ function ModalHeader({ title, t }: { title: string; t: Translator }) {
   return (
     <div className="app-modal-head">
       <h2 className="app-modal-title">{title}</h2>
-      <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setModal(null)}>
-        {t("common.close")}
+      <button type="button" className="rsr-btn app-icon-round" onClick={() => chatStore.setModal(null)} aria-label={t("common.close")}>
+        <IconClose size={16} />
       </button>
     </div>
   );
@@ -45,83 +66,215 @@ function ModalHeader({ title, t }: { title: string; t: Translator }) {
 
 function ChannelModal({ snap, t }: ModalsProps) {
   const [tab, setTab] = useState<"create" | "join">("create");
+  const [step, setStep] = useState(0);
+  const [dir, setDir] = useState<"forward" | "backward">("forward");
   const [slug, setSlug] = useState("");
+  const [slugEdited, setSlugEdited] = useState(false);
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState("public");
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
   const [createdToken, setCreatedToken] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const goStep = (next: number) => {
+    setDir(next > step ? "forward" : "backward");
+    setStep(next);
+  };
+
+  const handleTitleChange = (val: string) => {
+    setTitle(val);
+    if (!slugEdited) {
+      setSlug(slugifyTitle(val));
+    }
+  };
 
   const handleCreate = async () => {
+    if (!slug.trim() || !snap.activeServerId || !snap.activeLeafPub) return;
+    setBusy(true);
     try {
-      const res = await chatStore.createChannel(snap.activeServerId, snap.activeLeafPub, slug.trim(), kind, title.trim() || slug.trim());
+      const res = await chatStore.createChannel(
+        snap.activeServerId,
+        snap.activeLeafPub,
+        slug.trim(),
+        kind,
+        title.trim() || slug.trim(),
+      );
       if (res.joinToken) {
         setCreatedToken(res.joinToken);
+        goStep(2);
       } else {
         chatStore.setModal(null);
       }
     } catch (err) {
       chatStore.showError(err);
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleJoin = async () => {
+    setBusy(true);
     try {
       await chatStore.resolveAndJoinChannel(snap.activeServerId, snap.activeLeafPub, address.trim(), token.trim());
       chatStore.setModal(null);
     } catch (err) {
       chatStore.showError(err);
+    } finally {
+      setBusy(false);
     }
   };
+
+  const typeCards = [
+    {
+      value: "public",
+      title: t("channelModal.kindPublic"),
+      desc: t("channelModal.kindPublicDesc"),
+      icon: <IconHash size={18} />,
+    },
+    {
+      value: "private",
+      title: t("channelModal.kindPrivate"),
+      desc: t("channelModal.kindPrivateDesc"),
+      icon: <IconLock size={18} />,
+    },
+    {
+      value: "personal",
+      title: t("channelModal.kindPersonal"),
+      desc: t("channelModal.kindPersonalDesc"),
+      icon: <IconMoments size={18} />,
+    },
+  ];
+
+  const totalSteps = createdToken ? 3 : 2;
 
   return (
     <>
       <ModalHeader title={t("channelModal.title")} t={t} />
-      <div className="app-tabs">
-        <button type="button" className={`rsr-btn app-btn-sm ${tab === "create" ? "rsr-btn-accent" : ""}`} onClick={() => setTab("create")}>
+      <div className="app-segmented">
+        <button
+          type="button"
+          className={`app-seg-btn ${tab === "create" ? "app-seg-btn-active" : ""}`}
+          onClick={() => setTab("create")}
+        >
           {t("channelModal.tabCreate")}
         </button>
-        <button type="button" className={`rsr-btn app-btn-sm ${tab === "join" ? "rsr-btn-accent" : ""}`} onClick={() => setTab("join")}>
+        <button
+          type="button"
+          className={`app-seg-btn ${tab === "join" ? "app-seg-btn-active" : ""}`}
+          onClick={() => setTab("join")}
+        >
           {t("channelModal.tabJoin")}
         </button>
       </div>
 
       {tab === "create" ? (
-        <>
-          <div className="app-field">
-            <label className="app-label">{t("channelModal.slug")}</label>
-            <input className="app-input" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="ai.agents" />
-          </div>
-          <div className="app-field">
-            <label className="app-label">{t("channelModal.titleLabel")}</label>
-            <input className="app-input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="AI Agents" />
-          </div>
-          <div className="app-field">
-            <label className="app-label">{t("channelModal.kind")}</label>
-            <CustomSelect
-              value={kind}
-              options={[
-                { value: "public", label: t("channelModal.kindPublic") },
-                { value: "private", label: t("channelModal.kindPrivate") },
-                { value: "personal", label: t("channelModal.kindPersonal") },
-              ]}
-              onChange={setKind}
-            />
-          </div>
-          {createdToken && (
-            <div className="app-inspector-section">
-              <div className="app-inspector-label">{t("channelModal.createdToken")}</div>
-              <code className="rsr-mono" style={{ wordBreak: "break-all" }}>{createdToken}</code>
+        <StepDeck
+          stepIndex={step}
+          direction={dir}
+          totalSteps={totalSteps}
+          stepLabels={[t("channelModal.stepType"), t("channelModal.stepDetails"), t("channelModal.stepDone")]}
+        >
+          {step === 0 && (
+            <div className="app-wizard-slide">
+              <div className="app-choice-grid">
+                {typeCards.map((card) => {
+                  const selected = kind === card.value;
+                  return (
+                    <button
+                      key={card.value}
+                      type="button"
+                      className={`app-choice-card ${selected ? "app-choice-card-active" : ""}`}
+                      onClick={() => setKind(card.value)}
+                    >
+                      <span className="app-choice-icon">{card.icon}</span>
+                      <span className="app-choice-body">
+                        <span className="app-choice-title">{card.title}</span>
+                        <span className="app-choice-desc">{card.desc}</span>
+                      </span>
+                      <span className="app-choice-check">{selected && <IconCheck size={16} />}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button type="button" className="rsr-btn rsr-btn-accent app-btn-lg" onClick={() => goStep(1)}>
+                {t("common.next")}
+              </button>
             </div>
           )}
-          <div className="app-row">
-            <button type="button" className="rsr-btn rsr-btn-accent" disabled={!slug.trim() || !snap.activeServerId || !snap.activeLeafPub} onClick={() => void handleCreate()}>
-              {t("common.create")}
-            </button>
-          </div>
-        </>
+
+          {step === 1 && (
+            <div className="app-wizard-slide">
+              <div className="app-field">
+                <label className="app-label">{t("channelModal.titleLabel")}</label>
+                <input
+                  className="app-input"
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  placeholder="AI Agents"
+                />
+              </div>
+              <div className="app-field">
+                <label className="app-label">{t("channelModal.slug")}</label>
+                <input
+                  className="app-input rsr-mono"
+                  value={slug}
+                  onChange={(e) => {
+                    setSlugEdited(true);
+                    setSlug(e.target.value);
+                  }}
+                  placeholder="ai.agents"
+                />
+              </div>
+              <div className="app-wizard-actions">
+                <button type="button" className="rsr-btn app-btn-lg" onClick={() => goStep(0)}>
+                  <IconBack size={16} />
+                  <span>{t("common.back")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="rsr-btn rsr-btn-accent app-btn-lg"
+                  style={{ flex: 1 }}
+                  disabled={!slug.trim() || !snap.activeServerId || !snap.activeLeafPub || busy}
+                  onClick={() => void handleCreate()}
+                >
+                  {t("common.create")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="app-wizard-slide">
+              <div className="app-inspector-section">
+                <div className="app-inspector-label">{t("channelModal.createdToken")}</div>
+                <code className="rsr-mono" style={{ wordBreak: "break-all" }}>{createdToken}</code>
+              </div>
+              <div className="app-wizard-actions">
+                <button
+                  type="button"
+                  className="rsr-btn app-btn-lg"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(createdToken);
+                    chatStore.showToast(t("common.copied"));
+                  }}
+                >
+                  {t("common.copy")}
+                </button>
+                <button
+                  type="button"
+                  className="rsr-btn rsr-btn-accent app-btn-lg"
+                  style={{ flex: 1 }}
+                  onClick={() => chatStore.setModal(null)}
+                >
+                  {t("common.done")}
+                </button>
+              </div>
+            </div>
+          )}
+        </StepDeck>
       ) : (
-        <>
+        <div className="app-wizard-slide">
           <div className="app-field">
             <label className="app-label">{t("channelModal.joinAddress")}</label>
             <input className="app-input" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="#ai.agents" />
@@ -130,50 +283,133 @@ function ChannelModal({ snap, t }: ModalsProps) {
             <label className="app-label">{t("channelModal.joinToken")}</label>
             <input className="app-input rsr-mono" value={token} onChange={(e) => setToken(e.target.value)} />
           </div>
-          <button type="button" className="rsr-btn rsr-btn-accent" disabled={!address.trim()} onClick={() => void handleJoin()}>
+          <button
+            type="button"
+            className="rsr-btn rsr-btn-accent app-btn-lg"
+            disabled={!address.trim() || busy}
+            onClick={() => void handleJoin()}
+          >
             {t("channelModal.resolveJoin")}
           </button>
-        </>
+        </div>
       )}
     </>
   );
 }
 
 function ServerModal({ snap, t }: ModalsProps) {
+  const multiRoot = snap.roots.length > 1;
+  const [step, setStep] = useState(multiRoot ? 0 : 1);
+  const [dir, setDir] = useState<"forward" | "backward">("forward");
   const [rootPub, setRootPub] = useState(snap.roots[0]?.rootPub ?? "");
   const [inviteCode, setInviteCode] = useState("");
   const [wsUrl, setWsUrl] = useState("");
+  const [showAdv, setShowAdv] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const goStep = (next: number) => {
+    setDir(next > step ? "forward" : "backward");
+    setStep(next);
+  };
 
   const handleConnect = async () => {
+    setBusy(true);
     try {
       await chatStore.connectWithInvite(rootPub, inviteCode.trim(), wsUrl.trim());
     } catch (err) {
       chatStore.showError(err);
+    } finally {
+      setBusy(false);
     }
   };
+
+  const inviteForm = (
+    <div className="app-wizard-slide">
+      <div className="app-field">
+        <label className="app-label">{t("onboarding.inviteCode")}</label>
+        <textarea
+          className="app-textarea rsr-mono"
+          rows={3}
+          value={inviteCode}
+          onChange={(e) => setInviteCode(e.target.value)}
+          placeholder="RSON-INVITE-2:..."
+        />
+      </div>
+      <button type="button" className="app-disclosure-btn" onClick={() => setShowAdv((v) => !v)}>
+        <IconChevronRight size={14} className={showAdv ? "app-chevron-down" : ""} />
+        <span>{t("onboarding.advancedServer")}</span>
+      </button>
+      {showAdv && (
+        <div className="app-disclosure-panel">
+          <div className="app-field">
+            <label className="app-label">{t("onboarding.wsUrl")}</label>
+            <input className="app-input" value={wsUrl} onChange={(e) => setWsUrl(e.target.value)} placeholder={t("onboarding.wsPlaceholder")} />
+          </div>
+        </div>
+      )}
+      <div className="app-wizard-actions">
+        {multiRoot && (
+          <button type="button" className="rsr-btn app-btn-lg" onClick={() => goStep(0)}>
+            <IconBack size={16} />
+            <span>{t("common.back")}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="rsr-btn rsr-btn-accent app-btn-lg"
+          style={{ flex: 1 }}
+          disabled={!rootPub || !inviteCode.trim() || busy}
+          onClick={() => void handleConnect()}
+        >
+          {t("onboarding.connect")}
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <>
       <ModalHeader title={t("serverModal.title")} t={t} />
-      <div className="app-field">
-        <label className="app-label">{t("serverModal.selectRoot")}</label>
-        <CustomSelect
-          value={rootPub}
-          options={snap.roots.map((r) => ({ value: r.rootPub, label: r.label, meta: r.rootPub.slice(0, 10) }))}
-          onChange={setRootPub}
-        />
-      </div>
-      <div className="app-field">
-        <label className="app-label">{t("onboarding.inviteCode")}</label>
-        <textarea className="app-textarea rsr-mono" rows={3} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} />
-      </div>
-      <div className="app-field">
-        <label className="app-label">{t("onboarding.wsUrl")}</label>
-        <input className="app-input" value={wsUrl} onChange={(e) => setWsUrl(e.target.value)} placeholder={t("onboarding.wsPlaceholder")} />
-      </div>
-      <button type="button" className="rsr-btn rsr-btn-accent" disabled={!rootPub || !inviteCode.trim()} onClick={() => void handleConnect()}>
-        {t("onboarding.connect")}
-      </button>
+      {multiRoot ? (
+        <StepDeck
+          stepIndex={step}
+          direction={dir}
+          totalSteps={2}
+          stepLabels={[t("serverModal.selectRoot"), t("onboarding.stepLabelServer")]}
+        >
+          {step === 0 ? (
+            <div className="app-wizard-slide">
+              <div className="app-choice-grid">
+                {snap.roots.map((r) => {
+                  const selected = rootPub === r.rootPub;
+                  return (
+                    <button
+                      key={r.rootPub}
+                      type="button"
+                      className={`app-choice-card ${selected ? "app-choice-card-active" : ""}`}
+                      onClick={() => setRootPub(r.rootPub)}
+                    >
+                      <span className="app-choice-icon"><IconShield size={18} /></span>
+                      <span className="app-choice-body">
+                        <span className="app-choice-title">{r.label}</span>
+                        <span className="app-choice-desc rsr-mono">{r.rootPub.slice(0, 16)}</span>
+                      </span>
+                      <span className="app-choice-check">{selected && <IconCheck size={16} />}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button type="button" className="rsr-btn rsr-btn-accent app-btn-lg" onClick={() => goStep(1)}>
+                {t("common.next")}
+              </button>
+            </div>
+          ) : (
+            inviteForm
+          )}
+        </StepDeck>
+      ) : (
+        inviteForm
+      )}
     </>
   );
 }
@@ -223,7 +459,7 @@ function IdentityModal({ snap, t }: ModalsProps) {
       <section className="app-inspector-section">
         <div className="app-inspector-label">{t("identityModal.leaves")}</div>
         {snap.leaves.map((l) => (
-          <div key={l.leafPub} className="app-between" style={{ fontSize: 13, gap: 8 }}>
+          <div key={l.leafPub} className="app-between" style={{ fontSize: 13, gap: 8, flexWrap: "wrap" }}>
             <div style={{ minWidth: 0 }}>
               <strong>{l.displayName}</strong> <span style={{ color: "var(--rsr-text-muted)" }}>({l.label})</span>
               <div className="rsr-mono" style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>{l.leafPub.slice(0, 18)}</div>
@@ -253,8 +489,8 @@ function IdentityModal({ snap, t }: ModalsProps) {
             options={snap.roots.map((r) => ({ value: r.rootPub, label: r.label }))}
             onChange={setLeafRoot}
           />
-          <input className="app-input" style={{ flex: 1 }} value={leafLabel} onChange={(e) => setLeafLabel(e.target.value)} placeholder={t("onboarding.leafLabelPlaceholder")} />
-          <input className="app-input" style={{ flex: 1 }} value={leafName} onChange={(e) => setLeafName(e.target.value)} placeholder={t("onboarding.leafDisplayPlaceholder")} />
+          <input className="app-input" style={{ flex: 1, minWidth: 100 }} value={leafLabel} onChange={(e) => setLeafLabel(e.target.value)} placeholder={t("onboarding.leafLabelPlaceholder")} />
+          <input className="app-input" style={{ flex: 1, minWidth: 100 }} value={leafName} onChange={(e) => setLeafName(e.target.value)} placeholder={t("onboarding.leafDisplayPlaceholder")} />
           <button
             type="button"
             className="rsr-btn rsr-btn-accent app-btn-sm"
@@ -426,10 +662,10 @@ function StylePackModal({ snap, t }: ModalsProps) {
       <section className="app-inspector-section">
         <div className="app-inspector-label">{t("styleModal.singularSlots")}</div>
         {SINGULAR_SLOTS.map((slot) => (
-          <div key={slot} className="app-between" style={{ gap: 10 }}>
+          <div key={slot} className="app-between" style={{ gap: 10, flexWrap: "wrap" }}>
             <span style={{ fontSize: 12.5 }}>{slotLabel(slot)}</span>
             <CustomSelect
-              style={{ width: 220 }}
+              style={{ width: 200 }}
               value={snap.styleSlotPrefs[slot] || snap.resolvedStyle.slotWinners[slot]}
               options={snap.stylePacks
                 .filter((p) => p.enabled && Boolean(p.manifest.singular?.[slot]))
