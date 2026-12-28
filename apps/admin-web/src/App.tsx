@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Logo } from "./components/Logo";
 import { createAdminTranslator, type AdminTranslator } from "./i18n";
 import { adminStore, type AdminPolicy, type AdminSnapshot, type AdminTab } from "./store/adminStore";
@@ -6,6 +6,19 @@ import { adminStore, type AdminPolicy, type AdminSnapshot, type AdminTab } from 
 function formatTime(ms: number): string {
   if (!ms) return "—";
   return new Date(ms).toLocaleString();
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function copyText(value: string, t: AdminTranslator) {
+  void navigator.clipboard?.writeText(value);
+  adminStore.showToast(t("overview.copied"));
 }
 
 export function App() {
@@ -71,7 +84,7 @@ export function App() {
         {snap.tab === "overview" && <OverviewTab snap={snap} t={t} />}
         {snap.tab === "invites" && <InvitesTab snap={snap} t={t} />}
         {snap.tab === "identities" && <IdentitiesTab snap={snap} t={t} />}
-        {snap.tab === "policy" && snap.status && <PolicyTab policy={snap.status.policy} t={t} />}
+        {snap.tab === "policy" && snap.status && <PolicyTab key={snap.status.policy.version} policy={snap.status.policy} t={t} />}
         {snap.tab === "channels" && <ChannelsTab snap={snap} t={t} />}
       </main>
 
@@ -83,6 +96,11 @@ export function App() {
 
 function LoginView({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
   const [token, setToken] = useState(snap.token);
+
+  useEffect(() => {
+    if (!snap.token) setToken("");
+  }, [snap.token]);
+
   return (
     <div className="adm-login">
       <div className="adm-login-card">
@@ -119,6 +137,7 @@ function LoginView({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
 }
 
 function OverviewTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
+  const [sweeping, setSweeping] = useState(false);
   const st = snap.status;
   if (!st) return null;
   const metrics = [
@@ -130,8 +149,23 @@ function OverviewTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
     { label: t("stat.channels"), value: st.stats.channels },
     { label: t("stat.bufferedDeltas"), value: st.stats.bufferedDeltas },
     { label: t("stat.mediaObjects"), value: st.stats.mediaObjects },
+    { label: t("stat.mediaBytes"), value: formatBytes(st.stats.mediaBytes) },
     { label: t("stat.activeInvites"), value: st.stats.activeInvites },
   ];
+
+  const handleSweep = async () => {
+    setSweeping(true);
+    try {
+      const res = await adminStore.runSweep();
+      adminStore.showToast(
+        t("overview.sweepDone", { deltas: String(res.deletedDeltas), media: String(res.deletedMedia) }),
+      );
+    } catch (err) {
+      adminStore.showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSweeping(false);
+    }
+  };
 
   return (
     <>
@@ -151,7 +185,9 @@ function OverviewTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
         </div>
         <div className="adm-kv">
           <span style={{ color: "var(--rsr-text-muted)" }}>{t("overview.serverPub")}</span>
-          <code className="rsr-mono">{st.serverPub}</code>
+          <code className="rsr-mono" style={{ cursor: "pointer" }} onClick={() => copyText(st.serverPub, t)}>
+            {st.serverPub}
+          </code>
         </div>
         <div className="adm-kv">
           <span style={{ color: "var(--rsr-text-muted)" }}>{t("overview.mediaMode")}</span>
@@ -164,19 +200,7 @@ function OverviewTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
           </span>
         </div>
         <div className="adm-row">
-          <button
-            type="button"
-            className="rsr-btn rsr-btn-accent"
-            onClick={() =>
-              void adminStore
-                .runSweep()
-                .then((res) =>
-                  adminStore.showToast(
-                    t("overview.sweepDone", { deltas: String(res.deletedDeltas), media: String(res.deletedMedia) }),
-                  ),
-                )
-            }
-          >
+          <button type="button" className="rsr-btn rsr-btn-accent" disabled={sweeping} onClick={() => void handleSweep()}>
             {t("overview.sweepBtn")}
           </button>
         </div>
@@ -186,9 +210,37 @@ function OverviewTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
 }
 
 function InvitesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
-  const [maxUses, setMaxUses] = useState(1);
-  const [ttlHours, setTtlHours] = useState(24);
+  const [maxUses, setMaxUses] = useState("1");
+  const [ttlHours, setTtlHours] = useState("24");
   const [addrHint, setAddrHint] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const nowMs = snap.status?.serverTimeMs || Date.now();
+
+  const handleCreate = async () => {
+    const uses = Math.max(1, parseInt(maxUses, 10) || 1);
+    const hours = Math.max(1, parseInt(ttlHours, 10) || 24);
+    setBusy(true);
+    try {
+      await adminStore.createInvite(uses, hours, addrHint.trim());
+    } catch (err) {
+      adminStore.showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevoke = async (inviteId: string) => {
+    setBusy(true);
+    try {
+      await adminStore.revokeInvite(inviteId);
+      setConfirmId(null);
+    } catch (err) {
+      adminStore.showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <>
@@ -196,14 +248,14 @@ function InvitesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
         <div className="adm-row">
           <label style={{ fontSize: 12.5 }}>
             {t("invites.maxUses")}
-            <input className="adm-input" style={{ width: 90, marginLeft: 8 }} type="number" min={1} value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value) || 1)} />
+            <input className="adm-input" style={{ width: 90, marginLeft: 8 }} type="number" min={1} value={maxUses} onChange={(e) => setMaxUses(e.target.value)} />
           </label>
           <label style={{ fontSize: 12.5 }}>
             {t("invites.ttlHours")}
-            <input className="adm-input" style={{ width: 90, marginLeft: 8 }} type="number" min={1} value={ttlHours} onChange={(e) => setTtlHours(Number(e.target.value) || 24)} />
+            <input className="adm-input" style={{ width: 90, marginLeft: 8 }} type="number" min={1} value={ttlHours} onChange={(e) => setTtlHours(e.target.value)} />
           </label>
           <input className="adm-input" style={{ flex: 1, minWidth: 200 }} value={addrHint} onChange={(e) => setAddrHint(e.target.value)} placeholder={t("invites.addrHint")} />
-          <button type="button" className="rsr-btn rsr-btn-accent" onClick={() => void adminStore.createInvite(maxUses, ttlHours, addrHint.trim())}>
+          <button type="button" className="rsr-btn rsr-btn-accent" disabled={busy} onClick={() => void handleCreate()}>
             {t("invites.createBtn")}
           </button>
         </div>
@@ -215,10 +267,7 @@ function InvitesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
               <button
                 type="button"
                 className="rsr-btn"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(snap.lastInviteCode);
-                  adminStore.showToast(t("invites.copied"));
-                }}
+                onClick={() => copyText(snap.lastInviteCode, t)}
               >
                 {t("invites.copy")}
               </button>
@@ -232,24 +281,42 @@ function InvitesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
         {snap.invites.length === 0 ? (
           <div style={{ color: "var(--rsr-text-muted)", fontSize: 13 }}>{t("invites.empty")}</div>
         ) : (
-          snap.invites.map((inv) => (
-            <div key={inv.inviteId} className="adm-list-row">
-              <div className="adm-between">
-                <code className="rsr-mono">{inv.inviteId}</code>
-                <div className="adm-row">
-                  <span className="rsr-badge">{t("invites.used", { used: String(inv.usedCount), max: String(inv.maxUses) })}</span>
-                  {inv.revoked ? (
-                    <span className="rsr-badge rsr-badge-err">{t("invites.revoked")}</span>
-                  ) : (
-                    <button type="button" className="rsr-btn adm-btn-danger" onClick={() => void adminStore.revokeInvite(inv.inviteId)}>
-                      {t("invites.revoke")}
-                    </button>
-                  )}
+          snap.invites.map((inv) => {
+            const expired = inv.expiresAtMs > 0 && inv.expiresAtMs <= nowMs;
+            const exhausted = inv.maxUses > 0 && inv.usedCount >= inv.maxUses;
+            return (
+              <div key={inv.inviteId} className="adm-list-row">
+                <div className="adm-between">
+                  <code className="rsr-mono" style={{ cursor: "pointer" }} onClick={() => copyText(inv.inviteId, t)}>
+                    {inv.inviteId}
+                  </code>
+                  <div className="adm-row">
+                    <span className="rsr-badge">{t("invites.used", { used: String(inv.usedCount), max: String(inv.maxUses) })}</span>
+                    {inv.revoked ? (
+                      <span className="rsr-badge rsr-badge-err">{t("invites.revoked")}</span>
+                    ) : expired ? (
+                      <span className="rsr-badge rsr-badge-warn">{t("invites.expired")}</span>
+                    ) : exhausted ? (
+                      <span className="rsr-badge">{t("invites.exhausted")}</span>
+                    ) : confirmId === inv.inviteId ? (
+                      <>
+                        <span style={{ fontSize: 12, color: "var(--rsr-text-secondary)" }}>{t("invites.revokeConfirm")}</span>
+                        <button type="button" className="rsr-btn" onClick={() => setConfirmId(null)}>{t("common.cancel")}</button>
+                        <button type="button" className="rsr-btn adm-btn-danger" disabled={busy} onClick={() => void handleRevoke(inv.inviteId)}>
+                          {t("common.confirm")}
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="rsr-btn adm-btn-danger" disabled={busy} onClick={() => setConfirmId(inv.inviteId)}>
+                        {t("invites.revoke")}
+                      </button>
+                    )}
+                  </div>
                 </div>
+                <div style={{ fontSize: 12, color: "var(--rsr-text-muted)" }}>{formatTime(inv.expiresAtMs)}</div>
               </div>
-              <div style={{ fontSize: 12, color: "var(--rsr-text-muted)" }}>{formatTime(inv.expiresAtMs)}</div>
-            </div>
-          ))
+            );
+          })
         )}
       </section>
     </>
@@ -257,6 +324,21 @@ function InvitesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
 }
 
 function IdentitiesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
+  const [busy, setBusy] = useState(false);
+  const [confirmRoot, setConfirmRoot] = useState<string | null>(null);
+
+  const handleRevokeRoot = async (rootPub: string) => {
+    setBusy(true);
+    try {
+      await adminStore.revokeRoot(rootPub);
+      setConfirmRoot(null);
+    } catch (err) {
+      adminStore.showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="adm-card">
       <p style={{ margin: 0, fontSize: 13, color: "var(--rsr-text-secondary)" }}>{t("identities.subtitle")}</p>
@@ -267,7 +349,9 @@ function IdentitiesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator })
           <div key={rt.rootPub} className="adm-list-row">
             <div className="adm-between">
               <div className="adm-row">
-                <code className="rsr-mono">{rt.rootPub.slice(0, 24)}…</code>
+                <code className="rsr-mono" style={{ cursor: "pointer" }} onClick={() => copyText(rt.rootPub, t)}>
+                  {rt.rootPub.slice(0, 24)}…
+                </code>
                 <span className={rt.online ? "rsr-badge rsr-badge-ok" : "rsr-badge"}>
                   {rt.online ? t("identities.online") : t("identities.offline")}
                 </span>
@@ -277,9 +361,19 @@ function IdentitiesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator })
                 {rt.botDeclared && <span className="rsr-badge rsr-badge-warn">{t("identities.botBadge")}</span>}
               </div>
               {rt.status === "active" && (
-                <button type="button" className="rsr-btn adm-btn-danger" onClick={() => void adminStore.revokeRoot(rt.rootPub)}>
-                  {t("identities.revokeRoot")}
-                </button>
+                confirmRoot === rt.rootPub ? (
+                  <div className="adm-row">
+                    <span style={{ fontSize: 12, color: "var(--rsr-text-secondary)" }}>{t("identities.revokeConfirm")}</span>
+                    <button type="button" className="rsr-btn" onClick={() => setConfirmRoot(null)}>{t("common.cancel")}</button>
+                    <button type="button" className="rsr-btn adm-btn-danger" disabled={busy} onClick={() => void handleRevokeRoot(rt.rootPub)}>
+                      {t("common.confirm")}
+                    </button>
+                  </div>
+                ) : (
+                  <button type="button" className="rsr-btn adm-btn-danger" disabled={busy} onClick={() => setConfirmRoot(rt.rootPub)}>
+                    {t("identities.revokeRoot")}
+                  </button>
+                )
               )}
             </div>
             <div style={{ fontSize: 12, color: "var(--rsr-text-muted)" }}>
@@ -288,7 +382,7 @@ function IdentitiesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator })
             {rt.leaves.length > 0 && (
               <div className="adm-row" style={{ gap: 6 }}>
                 {rt.leaves.map((lf) => (
-                  <code key={lf.leafPub} className="rsr-badge rsr-mono">
+                  <code key={lf.leafPub} className="rsr-badge rsr-mono" style={{ cursor: "pointer" }} onClick={() => copyText(lf.leafPub, t)}>
                     {lf.leafPub.slice(0, 14)} ({lf.status})
                   </code>
                 ))}
@@ -306,32 +400,43 @@ function PolicyTab({ policy, t }: { policy: AdminPolicy; t: AdminTranslator }) {
   const [requireBot, setRequireBot] = useState(policy.requireBotDeclaration);
   const [allowPublic, setAllowPublic] = useState(policy.allowPublicCreate);
   const [allowPrivate, setAllowPrivate] = useState(policy.allowPrivateCreate);
-  const [retentionSec, setRetentionSec] = useState(policy.bufferRetentionSec);
-  const [mediaRetentionSec, setMediaRetentionSec] = useState(policy.mediaRetentionSec || 86400);
-  const [maxLeaves, setMaxLeaves] = useState(policy.maxLeavesPerRoot);
-  const [maxChannels, setMaxChannels] = useState(policy.maxChannelsPerRoot);
-  const [maxPersonal, setMaxPersonal] = useState(policy.maxPersonalPerLeaf);
-  const [maxMediaMB, setMaxMediaMB] = useState(Math.max(1, Math.round((policy.maxMediaBytes || 10 * 1024 * 1024) / (1024 * 1024))));
-  const [chRateHr, setChRateHr] = useState(policy.maxChannelCreatePerHour);
+  const [retentionSec, setRetentionSec] = useState(String(policy.bufferRetentionSec));
+  const [mediaRetentionSec, setMediaRetentionSec] = useState(String(policy.mediaRetentionSec || 86400));
+  const [maxLeaves, setMaxLeaves] = useState(String(policy.maxLeavesPerRoot));
+  const [maxChannels, setMaxChannels] = useState(String(policy.maxChannelsPerRoot));
+  const [maxPersonal, setMaxPersonal] = useState(String(policy.maxPersonalPerLeaf));
+  const [maxMediaMB, setMaxMediaMB] = useState(String(Math.max(1, Math.round((policy.maxMediaBytes || 10 * 1024 * 1024) / (1024 * 1024)))));
+  const [chRateHr, setChRateHr] = useState(String(policy.maxChannelCreatePerHour));
+  const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
+    setSaving(true);
     try {
+      const parsedRetention = Math.max(60, parseInt(retentionSec, 10) || 604800);
+      const parsedMediaRetention = Math.max(60, parseInt(mediaRetentionSec, 10) || 86400);
+      const parsedLeaves = Math.max(0, parseInt(maxLeaves, 10) || 0);
+      const parsedChannels = Math.max(0, parseInt(maxChannels, 10) || 0);
+      const parsedPersonal = Math.max(0, parseInt(maxPersonal, 10) || 0);
+      const parsedMediaMB = Math.max(1, Math.min(50, parseInt(maxMediaMB, 10) || 10));
+      const parsedRate = Math.max(0, parseInt(chRateHr, 10) || 0);
       const updated = await adminStore.updatePolicy({
         allowDME2EE,
         requireBotDeclaration: requireBot,
         allowPublicCreate: allowPublic,
         allowPrivateCreate: allowPrivate,
-        bufferRetentionSec: retentionSec,
-        mediaRetentionSec,
-        maxLeavesPerRoot: maxLeaves,
-        maxChannelsPerRoot: maxChannels,
-        maxPersonalPerLeaf: maxPersonal,
-        maxMediaBytes: Math.max(1, maxMediaMB) * 1024 * 1024,
-        maxChannelCreatePerHour: chRateHr,
+        bufferRetentionSec: parsedRetention,
+        mediaRetentionSec: parsedMediaRetention,
+        maxLeavesPerRoot: parsedLeaves,
+        maxChannelsPerRoot: parsedChannels,
+        maxPersonalPerLeaf: parsedPersonal,
+        maxMediaBytes: parsedMediaMB * 1024 * 1024,
+        maxChannelCreatePerHour: parsedRate,
       });
       adminStore.showToast(t("policy.saved", { v: String(updated.version) }));
     } catch (err) {
       adminStore.showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -371,41 +476,41 @@ function PolicyTab({ policy, t }: { policy: AdminPolicy; t: AdminTranslator }) {
 
       <div className="adm-toggle">
         <strong>{t("policy.retentionSec")}</strong>
-        <input className="adm-input" style={{ width: 160 }} type="number" min={60} value={retentionSec} onChange={(e) => setRetentionSec(Number(e.target.value) || 604800)} />
+        <input className="adm-input" style={{ width: 160 }} type="number" min={60} value={retentionSec} onChange={(e) => setRetentionSec(e.target.value)} />
       </div>
 
       <div className="adm-toggle">
         <strong>{t("policy.mediaRetentionSec")}</strong>
-        <input className="adm-input" style={{ width: 160 }} type="number" min={60} value={mediaRetentionSec} onChange={(e) => setMediaRetentionSec(Number(e.target.value) || 86400)} />
+        <input className="adm-input" style={{ width: 160 }} type="number" min={60} value={mediaRetentionSec} onChange={(e) => setMediaRetentionSec(e.target.value)} />
       </div>
 
       <div className="adm-toggle">
         <strong>{t("policy.maxLeaves")}</strong>
-        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxLeaves} onChange={(e) => setMaxLeaves(Math.max(0, Number(e.target.value) || 0))} />
+        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxLeaves} onChange={(e) => setMaxLeaves(e.target.value)} />
       </div>
 
       <div className="adm-toggle">
         <strong>{t("policy.maxChannels")}</strong>
-        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxChannels} onChange={(e) => setMaxChannels(Math.max(0, Number(e.target.value) || 0))} />
+        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxChannels} onChange={(e) => setMaxChannels(e.target.value)} />
       </div>
 
       <div className="adm-toggle">
         <strong>{t("policy.maxPersonal")}</strong>
-        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxPersonal} onChange={(e) => setMaxPersonal(Math.max(0, Number(e.target.value) || 0))} />
+        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={maxPersonal} onChange={(e) => setMaxPersonal(e.target.value)} />
       </div>
 
       <div className="adm-toggle">
         <strong>{t("policy.maxMediaMB")}</strong>
-        <input className="adm-input" style={{ width: 160 }} type="number" min={1} max={50} value={maxMediaMB} onChange={(e) => setMaxMediaMB(Math.max(1, Math.min(50, Number(e.target.value) || 10)))} />
+        <input className="adm-input" style={{ width: 160 }} type="number" min={1} max={50} value={maxMediaMB} onChange={(e) => setMaxMediaMB(e.target.value)} />
       </div>
 
       <div className="adm-toggle">
         <strong>{t("policy.chRateHr")}</strong>
-        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={chRateHr} onChange={(e) => setChRateHr(Math.max(0, Number(e.target.value) || 0))} />
+        <input className="adm-input" style={{ width: 160 }} type="number" min={0} value={chRateHr} onChange={(e) => setChRateHr(e.target.value)} />
       </div>
 
       <div className="adm-row">
-        <button type="button" className="rsr-btn rsr-btn-accent" onClick={() => void handleSave()}>
+        <button type="button" className="rsr-btn rsr-btn-accent" disabled={saving} onClick={() => void handleSave()}>
           {t("policy.save")}
         </button>
       </div>
@@ -444,7 +549,14 @@ function ChannelsTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
           snap.logs.map((log) => (
             <div key={log.auditId} className="adm-list-row">
               <div className="adm-between">
-                <span className="rsr-badge rsr-mono">{log.action}</span>
+                <div className="adm-row">
+                  <span className="rsr-badge rsr-mono">{log.action}</span>
+                  {log.actor && (
+                    <span style={{ fontSize: 12, color: "var(--rsr-text-muted)" }}>
+                      {t("channels.actor", { actor: log.actor })}
+                    </span>
+                  )}
+                </div>
                 <span style={{ fontSize: 12, color: "var(--rsr-text-muted)" }}>{formatTime(log.createdAtMs)}</span>
               </div>
               <div className="rsr-mono" style={{ fontSize: 12, color: "var(--rsr-text-secondary)" }}>

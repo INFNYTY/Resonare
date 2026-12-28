@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { CustomSelect } from "../components/CustomSelect";
-import { IconClose, IconComment, IconEdit, IconImage, IconTrash } from "../components/Icons";
+import { IconClose, IconComment, IconEdit, IconImage, IconPlus, IconTrash } from "../components/Icons";
 import { Lightbox } from "../components/Lightbox";
 import { MarkdownText } from "../components/MarkdownText";
 import { useLastValue, usePresence } from "../hooks/usePresence";
@@ -42,7 +42,7 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
   const effectivePostFeed = ownFeeds.find((c) => c.channelId === postFeedId) ?? ownFeeds[0];
   const composerPresence = usePresence(composerOpen && Boolean(effectivePostFeed), 170);
   const commentPresence = usePresence(Boolean(openCommentId), 150);
-  const renderedCommentId = useLastValue(openCommentId);
+  const renderedCommentId = useLastValue(openCommentId, commentPresence.mounted);
 
   const leafName = (pub: string) => {
     const local = snap.leaves.find((l) => l.leafPub === pub);
@@ -93,7 +93,12 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
     const text = draft;
     setDraft("");
     try {
-      await chatStore.sendMessage(text, effectivePostFeed.channelId);
+      await chatStore.sendBroadcastPost(
+        effectivePostFeed.serverId,
+        effectivePostFeed.channelId,
+        effectivePostFeed.leafPub,
+        text,
+      );
       setComposerOpen(false);
     } catch (err) {
       setDraft(text);
@@ -119,7 +124,13 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
     if (!text) return;
     setCommentDrafts((prev) => ({ ...prev, [entry.post.messageId]: "" }));
     try {
-      await chatStore.sendComment(entry.channel.serverId, entry.channel.channelId, entry.post.messageId, text);
+      await chatStore.sendComment(
+        entry.channel.serverId,
+        entry.channel.channelId,
+        entry.post.messageId,
+        text,
+        effectivePostFeed?.leafPub || snap.activeLeafPub,
+      );
     } catch (err) {
       setCommentDrafts((prev) => ({ ...prev, [entry.post.messageId]: text }));
       chatStore.showError(err);
@@ -134,28 +145,46 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
             <h2 className="moments-heading">{singleChannel ? singleChannel.title || singleChannel.slug : t("moments.title")}</h2>
             <p className="moments-sub">{t("moments.subtitle")}</p>
           </div>
-          {effectivePostFeed ? (
+          <div className="app-row" style={{ gap: 6 }}>
+            {effectivePostFeed && (
+              <button
+                type="button"
+                className="rsr-btn app-btn-sm"
+                onClick={() => {
+                  const freq = `#${effectivePostFeed.slug}@${effectivePostFeed.hostServer}`;
+                  void navigator.clipboard?.writeText(freq);
+                  chatStore.showToast(t("common.copied"));
+                }}
+              >
+                {t("moments.copyFreq")}
+              </button>
+            )}
             <button
               type="button"
-              className="rsr-btn rsr-btn-accent app-btn-sm"
-              onClick={() => setComposerOpen((prev) => !prev)}
-            >
-              {composerOpen ? <IconClose size={14} /> : <IconEdit size={14} />}
-              <span>{composerOpen ? t("common.cancel") : t("moments.newPost")}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="rsr-btn rsr-btn-accent app-btn-sm"
+              className="rsr-btn app-btn-sm"
               onClick={() => chatStore.setModal("channel")}
             >
-              {t("moments.createOwn")}
+              <IconPlus size={14} />
+              <span>{t("moments.createOwn")}</span>
             </button>
-          )}
+            {effectivePostFeed && (
+              <button
+                type="button"
+                className="rsr-btn rsr-btn-accent app-btn-sm"
+                onClick={() => setComposerOpen((prev) => !prev)}
+              >
+                {composerOpen ? <IconClose size={14} /> : <IconEdit size={14} />}
+                <span>{composerOpen ? t("common.cancel") : t("moments.newPost")}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {composerPresence.mounted && effectivePostFeed && (
           <section className={`moments-composer app-reveal ${composerPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
+            <div className="app-between" style={{ gap: 8 }}>
+              <span className="rsr-badge">{t("moments.callsignBadge", { name: leafName(effectivePostFeed.leafPub) })}</span>
+            </div>
             <textarea
               className="app-composer-input"
               rows={3}

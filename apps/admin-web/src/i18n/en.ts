@@ -28,7 +28,11 @@ export const en: Record<AdminMessageKey, string> = {
   "stat.channels": "Channels",
   "stat.bufferedDeltas": "Buffered Deltas",
   "stat.mediaObjects": "Media Objects",
+  "stat.mediaBytes": "Media Storage",
   "stat.activeInvites": "Active Invites",
+
+  "common.cancel": "Cancel",
+  "common.confirm": "Confirm",
 
   "overview.serverHost": "Host identifier",
   "overview.serverPub": "Server Ed25519 pubkey",
@@ -38,6 +42,7 @@ export const en: Record<AdminMessageKey, string> = {
   "overview.disabled": "Disabled",
   "overview.sweepBtn": "Run Expiry Sweep Now",
   "overview.sweepDone": "Sweep complete: {deltas} deltas / {media} media removed",
+  "overview.copied": "Copied",
 
   "invites.maxUses": "Max uses",
   "invites.ttlHours": "TTL (hours)",
@@ -48,6 +53,9 @@ export const en: Record<AdminMessageKey, string> = {
   "invites.copied": "Copied",
   "invites.revoke": "Revoke",
   "invites.revoked": "Revoked",
+  "invites.expired": "Expired",
+  "invites.exhausted": "Exhausted",
+  "invites.revokeConfirm": "Revoke this invite code?",
   "invites.used": "Used {used} / {max}",
   "invites.empty": "No invites yet",
 
@@ -58,6 +66,7 @@ export const en: Record<AdminMessageKey, string> = {
   "identities.active": "Active",
   "identities.revoked": "Revoked",
   "identities.revokeRoot": "Revoke Root",
+  "identities.revokeConfirm": "Permanently revoke this license? All linked callsigns will be disconnected.",
   "identities.leavesCount": "Linked leaves ({count})",
   "identities.empty": "No bound root identities",
 
@@ -83,6 +92,7 @@ export const en: Record<AdminMessageKey, string> = {
   "channels.audit": "Audit Logs",
   "channels.empty": "No channels",
   "channels.auditEmpty": "No audit entries",
+  "channels.actor": "Actor: {actor}",
 
   "legal.notice": "Deployer responsibility notice: Resonare is open-source self-hosted relay software treating humans and AI Agents equally by default. Deployers are responsible for configuring admission, retention, and compliance policies appropriate for their jurisdiction. This notice never blocks startup.",
 };

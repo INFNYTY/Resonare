@@ -40,10 +40,12 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
     try {
       let root = firstRoot;
       if (!root) {
-        root = await chatStore.createRoot(rootLabel.trim() || "Primary");
+        root = await chatStore.createRoot(rootLabel.trim() || t("identityModal.defaultRootLabel"));
       }
       if (!firstLeaf) {
-        await chatStore.createLeaf(root.rootPub, leafLabel.trim() || "main", cleanName);
+        await chatStore.createLeaf(root.rootPub, leafLabel.trim() || t("identityModal.defaultLeafLabel"), cleanName);
+      } else if (cleanName !== firstLeaf.displayName && snap.activeServerId) {
+        await chatStore.updateProfile(snap.activeServerId, firstLeaf.leafPub, cleanName);
       }
       goStep(1);
     } catch (err) {
@@ -175,9 +177,9 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
               {firstLeaf && (
                 <div className="app-identity-pill">
                   <span className="app-avatar app-avatar-sm app-avatar-self">
-                    {firstLeaf.displayName.slice(0, 1).toUpperCase()}
+                    {(displayName.trim() || firstLeaf.displayName).slice(0, 1).toUpperCase()}
                   </span>
-                  <span className="app-identity-pill-name">{firstLeaf.displayName}</span>
+                  <span className="app-identity-pill-name">{displayName.trim() || firstLeaf.displayName}</span>
                   <span className="rsr-mono app-identity-pill-id">{firstLeaf.leafPub.slice(0, 10)}</span>
                 </div>
               )}

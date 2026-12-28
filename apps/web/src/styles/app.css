@@ -700,6 +700,7 @@
   gap: 4px;
   max-width: min(76%, 620px);
   min-width: 0;
+  position: relative;
 }
 
 .app-msg-col-self {
@@ -786,19 +787,34 @@
 
 .app-msg-actions {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   opacity: 0;
-  max-height: 0;
-  overflow: hidden;
   pointer-events: none;
+  position: absolute;
+  top: -14px;
+  right: 0;
+  z-index: 8;
+  padding: 2px 4px;
+  border-radius: var(--rsr-radius-pill);
+  background: var(--rsr-bg-surface);
+  border: 1px solid var(--rsr-border-subtle);
+  box-shadow: var(--rsr-shadow-sm);
+  white-space: nowrap;
+  transform: translateY(3px);
   transition: opacity var(--rsr-dur-fast) var(--rsr-ease-out),
-    max-height var(--rsr-dur-fast) var(--rsr-ease-out);
+    transform var(--rsr-dur-fast) var(--rsr-ease-out);
+}
+
+.app-msg-col-self .app-msg-actions {
+  right: auto;
+  left: 0;
 }
 
 .app-msg-row:hover .app-msg-actions,
+.app-msg-row:focus-within .app-msg-actions,
 .app-msg-actions-open {
   opacity: 1;
-  max-height: 36px;
+  transform: translateY(0);
   pointer-events: auto;
 }
 
@@ -903,7 +919,7 @@
 }
 
 .app-md a {
-  color: var(--rsr-brand-blue);
+  color: var(--rsr-link);
   text-decoration: underline;
 }
 
@@ -988,6 +1004,18 @@
   word-break: break-all;
 }
 
+.app-card-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.app-card-divider {
+  border: none;
+  border-top: 1px solid var(--rsr-border-subtle);
+  margin: 4px 0;
+}
+
 .app-card-tags {
   display: flex;
   flex-wrap: wrap;
@@ -1007,6 +1035,7 @@
 }
 
 .app-composer {
+  position: relative;
   max-width: 860px;
   margin: 0 auto;
   background: var(--rsr-bg-surface);
@@ -1054,7 +1083,7 @@
   font-size: 14px;
   line-height: 1.5;
   min-height: 36px;
-  max-height: 140px;
+  max-height: 120px;
 }
 
 .app-composer-inline {
@@ -1137,7 +1166,12 @@
   gap: 6px;
 }
 
+.app-sticker-cell-wrap {
+  position: relative;
+}
+
 .app-sticker-cell {
+  width: 100%;
   appearance: none;
   border: 1px solid var(--rsr-border-subtle);
   background: var(--rsr-bg-elevated);
@@ -1149,6 +1183,43 @@
   align-items: center;
   justify-content: center;
   transition: transform var(--rsr-dur-fast) var(--rsr-ease-out), border-color var(--rsr-dur-fast) var(--rsr-ease-out);
+}
+
+.app-sticker-unfav {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: var(--rsr-radius-pill);
+  background: color-mix(in srgb, var(--rsr-bg-canvas) 86%, transparent);
+  color: var(--rsr-text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--rsr-dur-fast) var(--rsr-ease-out), color var(--rsr-dur-fast) var(--rsr-ease-out);
+}
+
+.app-sticker-cell-wrap:hover .app-sticker-unfav,
+.app-sticker-cell-wrap:focus-within .app-sticker-unfav {
+  opacity: 1;
+}
+
+.app-sticker-unfav:hover {
+  color: var(--rsr-status-danger);
+}
+
+@media (pointer: coarse) {
+  .app-sticker-unfav {
+    opacity: 0.9;
+    width: 22px;
+    height: 22px;
+  }
 }
 
 .app-sticker-cell:hover {
@@ -1318,9 +1389,39 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 6px 0;
   border-top: 1px solid var(--rsr-border-subtle);
+}
+
+.app-confirm-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--rsr-radius-ctrl);
+  background: var(--rsr-bg-elevated);
+  border: 1px solid var(--rsr-status-danger);
+  font-size: 12.5px;
+  color: var(--rsr-text-primary);
+}
+
+.app-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.app-global-alerts {
+  position: fixed;
+  top: env(safe-area-inset-top);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  pointer-events: auto;
 }
 
 .app-member-row:first-of-type {
@@ -1769,7 +1870,7 @@
 
 .app-choice-check {
   width: 20px;
-  color: var(--rsr-brand-blue);
+  color: var(--rsr-accent-ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2046,6 +2147,34 @@
   font-size: 13px;
   color: var(--rsr-text-primary);
   animation: rsr-pop-in var(--rsr-dur-fast) var(--rsr-ease-out);
+}
+
+.app-toast-error {
+  border-color: var(--rsr-status-danger);
+  color: var(--rsr-status-danger);
+}
+
+.app-pill-active {
+  background: var(--rsr-status-plain-bg);
+  color: var(--rsr-status-plain);
+  border-color: var(--rsr-status-plain);
+}
+
+.app-composer-dm-leaf {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: var(--rsr-radius-pill);
+  background: var(--rsr-bg-elevated);
+  border: 1px solid var(--rsr-border-subtle);
+  color: var(--rsr-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .app-mobile-only {
@@ -2512,6 +2641,74 @@
     inset: env(safe-area-inset-top) 0 0 0;
     z-index: 35;
     border-left: none;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .app-composer-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .app-composer-inline {
+    order: -1;
+    flex: 1 1 100%;
+    padding: 6px 4px;
+    min-height: 36px;
+    max-height: 120px;
+  }
+
+  .app-send-btn {
+    margin-left: auto;
+    width: 40px;
+    height: 40px;
+  }
+
+  .app-icon-round {
+    width: 40px;
+    height: 40px;
+  }
+
+  .app-plus-wrap {
+    position: static;
+  }
+
+  .app-sticker-tray {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-height: 42dvh;
+  }
+
+  .app-plus-menu {
+    left: 0;
+    right: 0;
+    min-width: 0;
+  }
+
+  .app-msg-actions-open {
+    position: static;
+    margin-top: 4px;
+    align-self: flex-start;
+    white-space: normal;
+    flex-wrap: wrap;
+  }
+
+  .app-msg-col-self .app-msg-actions-open {
+    align-self: flex-end;
+  }
+
+  .app-action-chip {
+    min-height: 32px;
+    padding: 5px 11px;
+  }
+
+  .app-btn-sm {
+    min-height: 36px;
+  }
+
+  .app-backup-lan-row {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .app-mobile-only {

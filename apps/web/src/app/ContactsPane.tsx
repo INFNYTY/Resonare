@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { CustomSelect } from "../components/CustomSelect";
 import { IconChat, IconClose, IconDownload, IconPlus, IconUser } from "../components/Icons";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
@@ -13,6 +14,20 @@ export function ContactsPane({ snap, t }: ContactsPaneProps) {
   const [cardText, setCardText] = useState("");
   const [myCard, setMyCard] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const peerLabel = (pub: string) => {
+    const contact = snap.contacts.find((c) => c.leafPub === pub);
+    if (contact?.displayName) return contact.displayName;
+    const local = snap.leaves.find((l) => l.leafPub === pub);
+    if (local?.displayName) return local.displayName;
+    return pub.slice(0, 14);
+  };
+
+  const serverLabel = (serverId: string | undefined) => {
+    if (!serverId) return "";
+    const srv = snap.servers.find((s) => s.serverId === serverId);
+    return srv?.hostServer ?? serverId.slice(0, 8);
+  };
 
   const handleImport = async () => {
     if (!cardText.trim() || !snap.activeServerId) return;
@@ -50,6 +65,15 @@ export function ContactsPane({ snap, t }: ContactsPaneProps) {
             <p className="app-pane-sub">{t("contactsPane.subtitle")}</p>
           </div>
           <div className="app-row" style={{ gap: 6 }}>
+            {snap.leaves.length > 1 && (
+              <CustomSelect
+                variant="pill"
+                value={snap.activeLeafPub}
+                options={snap.leaves.map((l) => ({ value: l.leafPub, label: l.displayName, meta: l.label }))}
+                onChange={chatStore.setActiveLeaf}
+                title={t("contactsPane.callsign")}
+              />
+            )}
             <button type="button" className="rsr-btn app-btn-sm" onClick={() => void handleShareMyCard()} disabled={!snap.activeServerId || !snap.activeLeafPub}>
               <IconDownload size={14} />
               <span>{t("contactsPane.shareMyCard")}</span>
@@ -115,26 +139,33 @@ export function ContactsPane({ snap, t }: ContactsPaneProps) {
           <section className="app-settings-group">
             <div className="app-group-heading">{t("contactsModal.pending")}</div>
             <div className="app-list-card">
-              {snap.pendingDMRequests.map((req) => (
-                <div key={req.channelId} className="app-list-row">
-                  <div className="app-avatar app-avatar-sm">{req.initiatorLeaf.slice(0, 1).toUpperCase()}</div>
-                  <div className="app-list-row-main">
-                    <div className="app-list-row-title rsr-mono">{req.initiatorLeaf.slice(0, 14)}</div>
-                    <div className="app-list-row-sub">{t("contactsPane.dmRequest")}</div>
+              {snap.pendingDMRequests.map((req) => {
+                const name = peerLabel(req.initiatorLeaf);
+                const host = serverLabel(req.serverId);
+                return (
+                  <div key={`${req.serverId ?? ""}:${req.channelId}`} className="app-list-row">
+                    <div className="app-avatar app-avatar-sm">{name.slice(0, 1).toUpperCase()}</div>
+                    <div className="app-list-row-main">
+                      <div className="app-list-row-title">{name}</div>
+                      <div className="app-list-row-sub">
+                        {t("contactsPane.dmRequest")}
+                        {host ? ` · ${t("contactsPane.serverHost", { host })}` : ""}
+                      </div>
+                    </div>
+                    <div className="app-row" style={{ gap: 4 }}>
+                      <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" onClick={() => void chatStore.acceptDM(req).catch(chatStore.showError)}>
+                        {t("contactsModal.accept")}
+                      </button>
+                      <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.rejectDM(req, false).catch(chatStore.showError)}>
+                        {t("contactsModal.reject")}
+                      </button>
+                      <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.rejectDM(req, true).catch(chatStore.showError)}>
+                        {t("contactsModal.silentReject")}
+                      </button>
+                    </div>
                   </div>
-                  <div className="app-row" style={{ gap: 4 }}>
-                    <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" onClick={() => void chatStore.acceptDM(req).catch(chatStore.showError)}>
-                      {t("contactsModal.accept")}
-                    </button>
-                    <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.rejectDM(req, false).catch(chatStore.showError)}>
-                      {t("contactsModal.reject")}
-                    </button>
-                    <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.rejectDM(req, true).catch(chatStore.showError)}>
-                      {t("contactsModal.silentReject")}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}

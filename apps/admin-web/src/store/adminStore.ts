@@ -107,12 +107,18 @@ const ADMIN_LOCALE_KEY = "resonare_admin_locale";
 class AdminStore {
   private listeners = new Set<Listener>();
   private toastTimer: number | null = null;
+  private started = false;
   private state: AdminSnapshot;
 
   constructor() {
-    const saved = sessionStorage.getItem(TOKEN_KEY) ?? "";
+    let saved = "";
     let theme: ThemeMode = "light";
     let locale: Locale = "zh-CN";
+    try {
+      saved = sessionStorage.getItem(TOKEN_KEY) ?? "";
+    } catch {
+      void 0;
+    }
     try {
       if (localStorage.getItem(ADMIN_THEME_KEY) === "dark") theme = "dark";
       if (localStorage.getItem(ADMIN_LOCALE_KEY) === "en") locale = "en";
@@ -140,7 +146,8 @@ class AdminStore {
 
   subscribe = (listener: Listener): (() => void) => {
     this.listeners.add(listener);
-    if (this.state.token && !this.state.authenticated && !this.state.loading) {
+    if (!this.started && this.state.token && !this.state.authenticated && !this.state.loading) {
+      this.started = true;
       void this.refreshAll();
     }
     return () => {
@@ -198,27 +205,53 @@ class AdminStore {
       },
     });
     const text = await res.text();
-    const data = text ? (JSON.parse(text) as T & { error?: string }) : ({} as T & { error?: string });
+    let data: (T & { error?: string }) | null = null;
+    if (text) {
+      try {
+        data = JSON.parse(text) as T & { error?: string };
+      } catch {
+        data = null;
+      }
+    }
     if (res.status === 401) {
       this.logout();
-      throw new Error(data.error || "unauthorized");
+      throw new Error(data?.error || text || "unauthorized");
     }
     if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+      throw new Error(data?.error || text || `HTTP ${res.status}`);
     }
-    return data;
+    return (data ?? ({} as T)) as T;
   }
 
   signIn = async (token: string) => {
     const trimmed = token.trim();
-    sessionStorage.setItem(TOKEN_KEY, trimmed);
+    try {
+      sessionStorage.setItem(TOKEN_KEY, trimmed);
+    } catch {
+      void 0;
+    }
+    this.started = true;
     this.emit({ token: trimmed });
     await this.refreshAll();
   };
 
   logout = () => {
-    sessionStorage.removeItem(TOKEN_KEY);
-    this.emit({ token: "", authenticated: false, status: null, lastInviteCode: "" });
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+    } catch {
+      void 0;
+    }
+    this.emit({
+      token: "",
+      authenticated: false,
+      tab: "overview",
+      status: null,
+      invites: [],
+      identities: [],
+      channels: [],
+      logs: [],
+      lastInviteCode: "",
+    });
   };
 
   refreshAll = async () => {

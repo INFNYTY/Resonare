@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CustomSelect } from "../components/CustomSelect";
 import {
   IconBack,
@@ -15,6 +15,7 @@ import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
 import { OFFICIAL_PACK_ID } from "../stylepacks/builtins";
+import { isValidCardTemplate } from "../stylepacks/resolver";
 import { SINGULAR_SLOTS, type SingularSlotName, type StylePackManifest } from "../stylepacks/types";
 
 interface ModalsProps {
@@ -32,8 +33,18 @@ function slugifyTitle(input: string): string {
 }
 
 export function Modals({ snap, t }: ModalsProps) {
-  const { mounted, state } = usePresence(Boolean(snap.activeModal), 210);
-  const activeModal = useLastValue(snap.activeModal);
+  const open = Boolean(snap.activeModal);
+  const { mounted, state } = usePresence(open, 210);
+  const activeModal = useLastValue(snap.activeModal, mounted);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") chatStore.setModal(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
 
   if (!mounted || !activeModal) return null;
 
@@ -44,12 +55,15 @@ export function Modals({ snap, t }: ModalsProps) {
         if (state !== "exit" && e.target === e.currentTarget) chatStore.setModal(null);
       }}
     >
-      <div className={`app-modal ${state === "exit" ? "app-modal-exit" : ""}`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className={`app-modal ${state === "exit" ? "app-modal-exit" : ""}`}
+      >
         <div className="app-sheet-handle" aria-hidden="true" />
         {activeModal === "channel" && <ChannelModal snap={snap} t={t} />}
         {activeModal === "server" && <ServerModal snap={snap} t={t} />}
         {activeModal === "identity" && <IdentityModal snap={snap} t={t} />}
-        {activeModal === "contacts" && <ContactsModal snap={snap} t={t} />}
         {activeModal === "styles" && <StylePackModal snap={snap} t={t} />}
         {activeModal === "backup" && <BackupModal snap={snap} t={t} />}
       </div>
@@ -441,11 +455,30 @@ function IdentityModal({ snap, t }: ModalsProps) {
   const [leafName, setLeafName] = useState("");
   const [leafRoot, setLeafRoot] = useState(snap.roots[0]?.rootPub ?? "");
   const [cardOut, setCardOut] = useState("");
+  const [editingLeaf, setEditingLeaf] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+
+  const effectiveLeafRoot = leafRoot && snap.roots.some((r) => r.rootPub === leafRoot)
+    ? leafRoot
+    : (snap.roots[0]?.rootPub ?? "");
 
   const handleExportCard = async (leafPub: string) => {
     try {
       const card = await chatStore.exportContactCard(snap.activeServerId, leafPub, "");
       setCardOut(card);
+    } catch (err) {
+      chatStore.showError(err);
+    }
+  };
+
+  const handleRename = async (leafPub: string) => {
+    const clean = editName.trim();
+    if (!clean || !snap.activeServerId) return;
+    try {
+      await chatStore.updateProfile(snap.activeServerId, leafPub, clean);
+      setEditingLeaf(null);
+      setEditName("");
+      chatStore.showToast(t("identityModal.renamed"));
     } catch (err) {
       chatStore.showError(err);
     }
@@ -469,7 +502,7 @@ function IdentityModal({ snap, t }: ModalsProps) {
             type="button"
             className="rsr-btn app-btn-sm"
             onClick={() => {
-              void chatStore.createRoot(rootLabel.trim() || "Root").then(() => setRootLabel("")).catch(chatStore.showError);
+              void chatStore.createRoot(rootLabel.trim() || t("identityModal.defaultRootLabel")).then(() => setRootLabel("")).catch(chatStore.showError);
             }}
           >
             {t("onboarding.createRoot")}
@@ -491,6 +524,20 @@ function IdentityModal({ snap, t }: ModalsProps) {
                   <button
                     type="button"
                     className="rsr-btn app-btn-sm"
+                    onClick={() => {
+                      if (editingLeaf === l.leafPub) {
+                        setEditingLeaf(null);
+                      } else {
+                        setEditingLeaf(l.leafPub);
+                        setEditName(l.displayName);
+                      }
+                    }}
+                  >
+                    {t("identityModal.rename")}
+                  </button>
+                  <button
+                    type="button"
+                    className="rsr-btn app-btn-sm"
                     onClick={() => void chatStore.registerLeaf(snap.activeServerId, l.leafPub).then(() => chatStore.showToast(t("toast.registered"))).catch(chatStore.showError)}
                   >
                     {t("identityModal.register")}
@@ -501,12 +548,31 @@ function IdentityModal({ snap, t }: ModalsProps) {
                 </>
               )}
             </div>
+            {editingLeaf === l.leafPub && (
+              <div className="app-rename-row">
+                <input
+                  className="app-input"
+                  style={{ flex: 1 }}
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && editName.trim()) void handleRename(l.leafPub);
+                  }}
+                />
+                <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!editName.trim()} onClick={() => void handleRename(l.leafPub)}>
+                  {t("common.save")}
+                </button>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => setEditingLeaf(null)}>
+                  {t("common.cancel")}
+                </button>
+              </div>
+            )}
           </div>
         ))}
         <div className="app-row">
           <CustomSelect
             style={{ flex: 1, minWidth: 120 }}
-            value={leafRoot}
+            value={effectiveLeafRoot}
             options={snap.roots.map((r) => ({ value: r.rootPub, label: r.label }))}
             onChange={setLeafRoot}
           />
@@ -515,9 +581,9 @@ function IdentityModal({ snap, t }: ModalsProps) {
           <button
             type="button"
             className="rsr-btn rsr-btn-accent app-btn-sm"
-            disabled={!leafRoot || !leafName.trim()}
+            disabled={!effectiveLeafRoot || !leafName.trim()}
             onClick={() => {
-              void chatStore.createLeaf(leafRoot, leafLabel.trim() || "persona", leafName.trim()).then(() => {
+              void chatStore.createLeaf(effectiveLeafRoot, leafLabel.trim() || t("identityModal.defaultLeafLabel"), leafName.trim()).then(() => {
                 setLeafLabel("");
                 setLeafName("");
               }).catch(chatStore.showError);
@@ -548,7 +614,7 @@ function IdentityModal({ snap, t }: ModalsProps) {
               <button
                 key={mode}
                 type="button"
-                className="rsr-btn app-btn-sm"
+                className={`rsr-btn app-btn-sm ${snap.presenceMode === mode ? "rsr-btn-accent" : ""}`}
                 onClick={() => void chatStore.setPresence(snap.activeServerId, mode).catch(chatStore.showError)}
               >
                 {mode === "online" ? t("identityModal.presenceOnline") : mode === "invisible" ? t("identityModal.presenceInvisible") : t("identityModal.presenceOffline")}
@@ -573,79 +639,6 @@ function IdentityModal({ snap, t }: ModalsProps) {
   );
 }
 
-function ContactsModal({ snap, t }: ModalsProps) {
-  const [cardText, setCardText] = useState("");
-
-  const handleImport = async () => {
-    try {
-      await chatStore.importContactCard(snap.activeServerId, cardText.trim());
-      setCardText("");
-      chatStore.showToast(t("toast.contactSaved"));
-    } catch (err) {
-      chatStore.showError(err);
-    }
-  };
-
-  return (
-    <>
-      <ModalHeader title={t("contactsModal.title")} t={t} />
-
-      <section className="app-inspector-section">
-        <div className="app-inspector-label">{t("contactsModal.importCard")}</div>
-        <textarea className="app-textarea rsr-mono" rows={2} value={cardText} onChange={(e) => setCardText(e.target.value)} placeholder={t("contactsModal.cardPlaceholder")} />
-        <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!cardText.trim() || !snap.activeServerId} onClick={() => void handleImport()}>
-          {t("contactsModal.importCard")}
-        </button>
-      </section>
-
-      {snap.pendingDMRequests.length > 0 && (
-        <section className="app-inspector-section">
-          <div className="app-inspector-label">{t("contactsModal.pending")}</div>
-          {snap.pendingDMRequests.map((req) => (
-            <div key={req.channelId} className="app-between" style={{ gap: 8, flexWrap: "wrap" }}>
-              <code className="rsr-mono">{req.initiatorLeaf.slice(0, 14)}</code>
-              <div className="app-row" style={{ gap: 4 }}>
-                <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" onClick={() => void chatStore.acceptDM(req).catch(chatStore.showError)}>
-                  {t("contactsModal.accept")}
-                </button>
-                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.rejectDM(req, false).catch(chatStore.showError)}>
-                  {t("contactsModal.reject")}
-                </button>
-                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.rejectDM(req, true).catch(chatStore.showError)}>
-                  {t("contactsModal.silentReject")}
-                </button>
-              </div>
-            </div>
-          ))}
-        </section>
-      )}
-
-      <section className="app-inspector-section">
-        <div className="app-inspector-label">{t("contactsModal.list")}</div>
-        {snap.contacts.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--rsr-text-muted)" }}>{t("common.empty")}</div>
-        ) : (
-          snap.contacts.map((c) => (
-            <div key={c.leafPub} className="app-between">
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>{c.displayName || c.leafPub.slice(0, 10)}</div>
-                <div className="rsr-mono" style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>{c.leafPub.slice(0, 18)}</div>
-              </div>
-              <button
-                type="button"
-                className="rsr-btn rsr-btn-accent app-btn-sm"
-                onClick={() => void chatStore.requestDM(snap.activeServerId, c.leafPub).then(() => chatStore.setModal(null)).catch(chatStore.showError)}
-              >
-                {t("contactsModal.startDM")}
-              </button>
-            </div>
-          ))
-        )}
-      </section>
-    </>
-  );
-}
-
 function StylePackModal({ snap, t }: ModalsProps) {
   const [rawJSON, setRawJSON] = useState("");
 
@@ -658,15 +651,23 @@ function StylePackModal({ snap, t }: ModalsProps) {
   const handleImport = async () => {
     try {
       const manifest = JSON.parse(rawJSON) as StylePackManifest;
-      if (!manifest.id || !manifest.name) {
-        throw new Error("manifest requires id and name");
+      if (!manifest || typeof manifest !== "object" || typeof manifest.id !== "string" || !manifest.id.trim() || typeof manifest.name !== "string" || !manifest.name.trim()) {
+        throw new Error(t("styleModal.invalidManifest"));
+      }
+      if (snap.stylePacks.some((p) => p.builtin && p.packId === manifest.id)) {
+        throw new Error(t("styleModal.cannotOverwriteBuiltin"));
+      }
+      if (manifest.cards !== undefined) {
+        if (!Array.isArray(manifest.cards) || !manifest.cards.every((c) => isValidCardTemplate(c))) {
+          throw new Error(t("styleModal.invalidCards"));
+        }
       }
       await chatStore.saveStylePack({
-        packId: manifest.id,
+        packId: manifest.id.trim(),
         enabled: true,
         priority: 30,
         builtin: false,
-        manifest,
+        manifest: { ...manifest, id: manifest.id.trim(), name: manifest.name.trim() },
       });
       setRawJSON("");
       chatStore.showToast(t("toast.styleSaved"));
@@ -687,9 +688,13 @@ function StylePackModal({ snap, t }: ModalsProps) {
             <span style={{ fontSize: 12.5 }}>{slotLabel(slot)}</span>
             <CustomSelect
               style={{ width: 200 }}
-              value={snap.styleSlotPrefs[slot] || snap.resolvedStyle.slotWinners[slot]}
+              value={snap.resolvedStyle.slotWinners[slot]}
               options={snap.stylePacks
-                .filter((p) => p.enabled && Boolean(p.manifest.singular?.[slot]))
+                .filter((p) => {
+                  if (!p.enabled) return false;
+                  if (slot === "colors") return Boolean(p.manifest.singular?.colors?.[snap.theme]);
+                  return Boolean(p.manifest.singular?.[slot]);
+                })
                 .map((p) => ({ value: p.packId, label: p.manifest.name }))}
               onChange={(val) => void chatStore.setSlotPref(slot, val).catch(chatStore.showError)}
             />
@@ -824,7 +829,7 @@ function BackupModal({ snap, t }: ModalsProps) {
           </div>
         )}
         <input className="app-input" value={peerAddr} onChange={(e) => setPeerAddr(e.target.value)} placeholder={t("lan.peerAddr")} />
-        <div className="app-row">
+        <div className="app-row app-backup-lan-row">
           <input className="app-input" style={{ flex: 1 }} value={pairCode} onChange={(e) => setPairCode(e.target.value)} placeholder={t("lan.codeInput")} />
           <input className="app-input" style={{ flex: 1 }} value={pairRespId} onChange={(e) => setPairRespId(e.target.value)} placeholder={t("lan.responderId")} />
           <input className="app-input" style={{ flex: 1 }} value={pairNonce} onChange={(e) => setPairNonce(e.target.value)} placeholder={t("lan.nonceInput")} />

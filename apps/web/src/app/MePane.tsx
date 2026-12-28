@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { CustomSelect } from "../components/CustomSelect";
 import {
   IconChevronRight,
@@ -20,12 +19,10 @@ interface MePaneProps {
 }
 
 export function MePane({ snap, t }: MePaneProps) {
-  const [presence, setPresence] = useState<"online" | "invisible" | "offline">("online");
   const activeLeaf = snap.leaves.find((l) => l.leafPub === snap.activeLeafPub) ?? snap.leaves[0];
   const activeServer = snap.servers.find((s) => s.serverId === snap.activeServerId);
 
   const handlePresence = async (mode: "online" | "invisible" | "offline") => {
-    setPresence(mode);
     if (!snap.activeServerId) return;
     try {
       await chatStore.setPresence(snap.activeServerId, mode);
@@ -102,7 +99,7 @@ export function MePane({ snap, t }: MePaneProps) {
                   <button
                     key={mode}
                     type="button"
-                    className={`app-seg-btn ${presence === mode ? "app-seg-btn-active" : ""}`}
+                    className={`app-seg-btn ${snap.presenceMode === mode ? "app-seg-btn-active" : ""}`}
                     onClick={() => void handlePresence(mode)}
                   >
                     {mode === "online" ? t("identityModal.presenceOnline") : mode === "invisible" ? t("identityModal.presenceInvisible") : t("identityModal.presenceOffline")}

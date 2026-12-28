@@ -26,7 +26,11 @@ export const zhCN = {
   "stat.channels": "活跃频道",
   "stat.bufferedDeltas": "缓冲消息",
   "stat.mediaObjects": "缓冲媒体对象",
+  "stat.mediaBytes": "媒体占用容量",
   "stat.activeInvites": "可用邀请码",
+
+  "common.cancel": "取消",
+  "common.confirm": "确认",
 
   "overview.serverHost": "服务域名标识",
   "overview.serverPub": "服务端 Ed25519 公钥",
@@ -36,6 +40,7 @@ export const zhCN = {
   "overview.disabled": "未启用",
   "overview.sweepBtn": "立即执行过期清扫",
   "overview.sweepDone": "清扫完成：消息 {deltas} 条 / 媒体 {media} 个",
+  "overview.copied": "已复制",
 
   "invites.maxUses": "最大使用次数",
   "invites.ttlHours": "有效小时数",
@@ -46,6 +51,9 @@ export const zhCN = {
   "invites.copied": "已复制",
   "invites.revoke": "撤销",
   "invites.revoked": "已撤销",
+  "invites.expired": "已过期",
+  "invites.exhausted": "已用尽",
+  "invites.revokeConfirm": "确定撤销此邀请码？",
   "invites.used": "已用 {used} / {max}",
   "invites.empty": "暂无邀请码记录",
 
@@ -56,6 +64,7 @@ export const zhCN = {
   "identities.active": "正常",
   "identities.revoked": "已吊销",
   "identities.revokeRoot": "永久吊销根身份",
+  "identities.revokeConfirm": "确定永久吊销此执照？其下所有呼号将被立即踢出。",
   "identities.leavesCount": "关联叶子（{count}）",
   "identities.empty": "暂无已绑定的根身份",
 
@@ -81,6 +90,7 @@ export const zhCN = {
   "channels.audit": "部署者审计日志",
   "channels.empty": "暂无频道",
   "channels.auditEmpty": "暂无审计记录",
+  "channels.actor": "操作者：{actor}",
 
   "legal.notice": "责任边界提示：Resonare 为开源自部署通讯中继软件，默认不区分人类与 AI Agent。请部署者根据所在司法辖区法规自行配置准入策略、缓冲留存期与合规规则；本软件不内置强制远控或商业审查服务，不阻塞正常启动。",
 } as const;

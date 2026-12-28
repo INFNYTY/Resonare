@@ -165,6 +165,7 @@ export interface PendingAttachment {
   previewUrl: string;
   contentType: string;
   channelId: string;
+  fileKey?: string;
 }
 
 export type AppTab = "chats" | "moments" | "contacts" | "me";
@@ -206,8 +207,10 @@ export interface ChatSnapshot {
   replyTo: MessageView | null;
   directedTargetLeaf: string;
   allowPlaintextDM: boolean;
+  presenceMode: string;
   bannedNotice: boolean;
   toast: string | null;
+  toastKind: "info" | "error";
   error: string | null;
 }
 
@@ -217,17 +220,53 @@ export function channelKey(serverId: string, channelId: string): string {
   return `${serverId}:${channelId}`;
 }
 
+function isNarrowViewport(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(max-width: 959px)").matches;
+}
+
 function bytesToHex(raw: unknown): string {
-  if (typeof raw === "string") return raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^[0-9a-f]+$/i.test(trimmed)) return trimmed.toLowerCase();
+    try {
+      const bin = atob(trimmed);
+      let hex = "";
+      for (let i = 0; i < bin.length; i++) {
+        hex += bin.charCodeAt(i).toString(16).padStart(2, "0");
+      }
+      return hex;
+    } catch {
+      return trimmed;
+    }
+  }
   if (Array.isArray(raw)) {
     return raw.map((n) => Number(n).toString(16).padStart(2, "0")).join("");
   }
   return "";
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunk = 0x8000;
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function mergeStylePacks(
   persisted: Array<{ packId: string; enabled: boolean; priority: number; manifestJson: string }>,
 ): InstalledStylePack[] {
+  const builtinIds = new Set(BUILTIN_STYLE_PACKS.map((b) => b.packId));
   const byId = new Map<string, InstalledStylePack>();
   for (const bp of BUILTIN_STYLE_PACKS) {
     byId.set(bp.packId, { ...bp, manifest: bp.manifest });
@@ -236,11 +275,20 @@ function mergeStylePacks(
     try {
       const manifest = JSON.parse(row.manifestJson) as StylePackManifest;
       const existing = byId.get(row.packId);
+      if (builtinIds.has(row.packId) && existing) {
+        byId.set(row.packId, {
+          ...existing,
+          enabled: row.packId === OFFICIAL_PACK_ID ? true : row.enabled,
+          priority: row.priority,
+          builtin: true,
+        });
+        continue;
+      }
       byId.set(row.packId, {
         packId: row.packId,
-        enabled: row.packId === OFFICIAL_PACK_ID ? true : row.enabled,
+        enabled: row.enabled,
         priority: row.priority,
-        builtin: existing?.builtin ?? false,
+        builtin: false,
         manifest,
       });
     } catch {
@@ -278,6 +326,8 @@ function getStoredLocale(): Locale {
   }
 }
 
+let onUnauthorizedHandler: (() => void) | null = null;
+
 async function apiJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const token = getStoredLeafToken();
   const res = await fetch(url, {
@@ -289,11 +339,21 @@ async function apiJSON<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   const text = await res.text();
-  const data = text ? (JSON.parse(text) as T & { error?: string }) : ({} as T & { error?: string });
-  if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+  let data: (T & { error?: string }) | null = null;
+  if (text) {
+    try {
+      data = JSON.parse(text) as T & { error?: string };
+    } catch {
+      data = null;
+    }
   }
-  return data;
+  if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/status") {
+    onUnauthorizedHandler?.();
+  }
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return (data ?? ({} as T)) as T;
 }
 
 class ChatStore {
@@ -303,10 +363,17 @@ class ChatStore {
   private reconnectTimer: number | null = null;
   private reconnectDelay = 800;
   private toastTimer: number | null = null;
+  private refreshEpoch = 0;
+  private channelScrollMap = new Map<string, number>();
 
   private state: ChatSnapshot;
 
   constructor() {
+    onUnauthorizedHandler = () => {
+      if (this.state.authEnabled && this.state.authenticated) {
+        void this.logout();
+      }
+    };
     const theme = getStoredTheme();
     const locale = getStoredLocale();
     document.documentElement.dataset.theme = theme;
@@ -349,11 +416,21 @@ class ChatStore {
       replyTo: null,
       directedTargetLeaf: "",
       allowPlaintextDM: false,
+      presenceMode: "online",
       bannedNotice: false,
       toast: null,
+      toastKind: "info",
       error: null,
     };
   }
+
+  saveChannelScroll = (key: string, scrollTop: number) => {
+    this.channelScrollMap.set(key, scrollTop);
+  };
+
+  getChannelScroll = (key: string): number | undefined => {
+    return this.channelScrollMap.get(key);
+  };
 
   subscribe = (listener: Listener): (() => void) => {
     this.listeners.add(listener);
@@ -383,7 +460,7 @@ class ChatStore {
 
   showToast = (message: string) => {
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
-    this.emit({ toast: message, error: null });
+    this.emit({ toast: message, toastKind: "info", error: null });
     this.toastTimer = window.setTimeout(() => {
       this.toastTimer = null;
       this.emit({ toast: null });
@@ -392,7 +469,7 @@ class ChatStore {
 
   showError = (err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
-    this.emit({ error: msg, toast: msg });
+    this.emit({ error: msg, toast: msg, toastKind: "error" });
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toastTimer = null;
@@ -426,13 +503,23 @@ class ChatStore {
   setModal = (modal: ModalName) => this.emit({ activeModal: modal });
   setInspectorOpen = (open: boolean) => this.emit({ inspectorOpen: open });
   setActiveTab = (tab: AppTab) => {
-    this.emit({
+    const patch: Partial<ChatSnapshot> = {
       activeTab: tab,
       mobileInDetail: false,
       inspectorOpen: false,
       replyTo: null,
       directedTargetLeaf: "",
-    });
+    };
+    if (tab === "chats" && this.state.activeServerId && this.state.activeChannelId && !isNarrowViewport()) {
+      const ch = this.state.channels.find((c) => c.serverId === this.state.activeServerId && c.channelId === this.state.activeChannelId);
+      if (ch && ch.kind !== "personal") {
+        const key = channelKey(this.state.activeServerId, this.state.activeChannelId);
+        if (this.state.unreadByChannel[key]) {
+          patch.unreadByChannel = { ...this.state.unreadByChannel, [key]: 0 };
+        }
+      }
+    }
+    this.emit(patch);
     if (tab === "moments") {
       const personal = this.state.channels.filter((c) => c.serverId === this.state.activeServerId && c.kind === "personal");
       void Promise.all(personal.map((ch) => this.loadChannelData(ch.serverId, ch.channelId)));
@@ -480,12 +567,56 @@ class ChatStore {
 
   logout = async () => {
     await apiJSON("/api/auth/logout", { method: "POST" }).catch(() => undefined);
-    sessionStorage.removeItem(LEAF_TOKEN_KEY);
+    try {
+      sessionStorage.removeItem(LEAF_TOKEN_KEY);
+    } catch {
+      void 0;
+    }
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.ws) {
       this.ws.close();
       this.ws = null;
     }
-    this.emit({ authToken: "", authenticated: false, wsOpen: false });
+    this.clearPendingAttachments();
+    this.channelScrollMap.clear();
+    const resolvedStyle = this.applyStyles(BUILTIN_STYLE_PACKS, {}, this.state.theme);
+    this.emit({
+      authToken: "",
+      authenticated: false,
+      wsOpen: false,
+      roots: [],
+      leaves: [],
+      servers: [],
+      channels: [],
+      messagesByChannel: {},
+      membersByChannel: {},
+      unreadByChannel: {},
+      dms: [],
+      contacts: [],
+      mutedLeaves: [],
+      lanPeers: [],
+      lanPairing: null,
+      pendingDMRequests: [],
+      pendingAttachments: [],
+      stickers: [],
+      stylePacks: BUILTIN_STYLE_PACKS,
+      styleSlotPrefs: {},
+      resolvedStyle,
+      activeServerId: "",
+      activeChannelId: "",
+      activeLeafPub: "",
+      activeTab: "chats",
+      mobileInDetail: false,
+      inspectorOpen: false,
+      activeModal: null,
+      replyTo: null,
+      directedTargetLeaf: "",
+      allowPlaintextDM: false,
+      bannedNotice: false,
+    });
   };
 
   startLANPairing = async () => {
@@ -513,65 +644,134 @@ class ChatStore {
   };
 
   refreshAll = async () => {
+    const epoch = ++this.refreshEpoch;
+    const prev = this.state;
     const [roots, leaves, servers, channels, contacts, dms, mutes, lanPeers, stickers, rawPacks, slotPrefs] = await Promise.all([
-      apiJSON<RootView[]>("/api/roots").catch(() => []),
-      apiJSON<LeafView[]>("/api/leaves").catch(() => []),
-      apiJSON<ServerView[]>("/api/servers").catch(() => []),
-      apiJSON<ChannelView[]>("/api/channels").catch(() => []),
-      apiJSON<ContactView[]>("/api/contacts").catch(() => []),
-      apiJSON<DMView[]>("/api/dm").catch(() => []),
-      apiJSON<string[]>("/api/mutes").catch(() => []),
-      apiJSON<PairedPeerView[]>("/api/lan/peers").catch(() => []),
-      apiJSON<StickerView[]>("/api/stickers").catch(() => []),
-      apiJSON<Array<{ packId: string; enabled: boolean; priority: number; manifestJson: string }>>("/api/style-packs").catch(() => []),
-      apiJSON<Record<string, string>>("/api/style-slots").catch(() => ({})),
+      apiJSON<RootView[]>("/api/roots").catch(() => prev.roots),
+      apiJSON<LeafView[]>("/api/leaves").catch(() => prev.leaves),
+      apiJSON<ServerView[]>("/api/servers").catch(() => prev.servers),
+      apiJSON<ChannelView[]>("/api/channels").catch(() => prev.channels),
+      apiJSON<ContactView[]>("/api/contacts").catch(() => prev.contacts),
+      apiJSON<DMView[]>("/api/dm").catch(() => prev.dms),
+      apiJSON<string[]>("/api/mutes").catch(() => prev.mutedLeaves),
+      apiJSON<PairedPeerView[]>("/api/lan/peers").catch(() => prev.lanPeers),
+      apiJSON<StickerView[]>("/api/stickers").catch(() => prev.stickers),
+      apiJSON<Array<{ packId: string; enabled: boolean; priority: number; manifestJson: string }>>("/api/style-packs").catch(() => null),
+      apiJSON<Record<string, string>>("/api/style-slots").catch(() => prev.styleSlotPrefs),
     ]);
+    if (epoch !== this.refreshEpoch) return;
 
-    const stylePacks = mergeStylePacks(rawPacks ?? []);
-    const resolvedStyle = this.applyStyles(stylePacks, slotPrefs ?? {}, this.state.theme);
+    const stylePacks = rawPacks !== null ? mergeStylePacks(rawPacks) : prev.stylePacks;
+    const nextSlotPrefs = slotPrefs ?? prev.styleSlotPrefs;
+    const resolvedStyle = this.applyStyles(stylePacks, nextSlotPrefs, this.state.theme);
 
     const activeServerId = this.state.activeServerId && servers.some((s) => s.serverId === this.state.activeServerId)
       ? this.state.activeServerId
       : servers[0]?.serverId ?? "";
-    const activeLeafPub = this.state.activeLeafPub && leaves.some((l) => l.leafPub === this.state.activeLeafPub)
+    const activeSrv = servers.find((s) => s.serverId === activeServerId);
+    const matchingLeaves = activeSrv ? leaves.filter((l) => l.rootPub === activeSrv.rootPub) : leaves;
+    const activeLeafPub = this.state.activeLeafPub && matchingLeaves.some((l) => l.leafPub === this.state.activeLeafPub)
       ? this.state.activeLeafPub
-      : leaves[0]?.leafPub ?? "";
+      : matchingLeaves[0]?.leafPub ?? leaves[0]?.leafPub ?? "";
+
+    const validKeys = new Set(channels.map((c) => channelKey(c.serverId, c.channelId)));
+    const validChIds = new Set(channels.map((c) => c.channelId));
+    const prunedMsgs: Record<string, MessageView[]> = {};
+    for (const [k, v] of Object.entries(this.state.messagesByChannel)) {
+      if (validKeys.has(k)) prunedMsgs[k] = v;
+    }
+    const prunedMems: Record<string, MemberView[]> = {};
+    for (const [k, v] of Object.entries(this.state.membersByChannel)) {
+      if (validKeys.has(k)) prunedMems[k] = v;
+    }
+    const prunedUnread: Record<string, number> = {};
+    for (const [k, v] of Object.entries(this.state.unreadByChannel)) {
+      if (validKeys.has(k) && v > 0) prunedUnread[k] = v;
+    }
+    const keptAttachments: PendingAttachment[] = [];
+    for (const a of this.state.pendingAttachments) {
+      if (validChIds.has(a.channelId)) {
+        keptAttachments.push(a);
+      } else {
+        URL.revokeObjectURL(a.previewUrl);
+      }
+    }
 
     let activeChannelId = this.state.activeChannelId;
-    if (activeChannelId && !channels.some((c) => c.serverId === activeServerId && c.channelId === activeChannelId)) {
-      activeChannelId = "";
-    }
-    if (!activeChannelId) {
+    const activeStillExists = Boolean(activeChannelId && channels.some((c) => c.serverId === activeServerId && c.channelId === activeChannelId));
+    if (!activeStillExists) {
       activeChannelId = channels.find((c) => c.serverId === activeServerId && c.kind !== "personal")?.channelId
-        ?? channels.find((c) => c.serverId === activeServerId)?.channelId
         ?? "";
     }
+    const channelReset = !activeStillExists
+      ? {
+          inspectorOpen: false,
+          mobileInDetail: false,
+          replyTo: null,
+          directedTargetLeaf: "",
+          allowPlaintextDM: false,
+        }
+      : {};
+
+    const nowMs = Date.now();
+    const pendingDMRequests = this.state.pendingDMRequests.filter(
+      (r) => r.expiresAtMs <= 0 || r.expiresAtMs > nowMs,
+    );
 
     this.emit({
       roots: roots ?? [],
       leaves: leaves ?? [],
       servers: servers ?? [],
       channels: channels ?? [],
+      messagesByChannel: prunedMsgs,
+      membersByChannel: prunedMems,
+      unreadByChannel: prunedUnread,
+      pendingAttachments: keptAttachments,
+      pendingDMRequests,
       contacts: contacts ?? [],
       dms: dms ?? [],
       mutedLeaves: mutes ?? [],
       lanPeers: lanPeers ?? [],
       stickers: stickers ?? [],
       stylePacks,
-      styleSlotPrefs: slotPrefs ?? {},
+      styleSlotPrefs: nextSlotPrefs,
       resolvedStyle,
       activeServerId,
       activeChannelId,
       activeLeafPub,
+      ...channelReset,
     });
 
     if (activeServerId) {
       const serverChs = (channels ?? []).filter((c) => c.serverId === activeServerId);
-      await Promise.all(serverChs.map((c) => this.loadChannelData(c.serverId, c.channelId)));
+      const priority = serverChs.find((c) => c.channelId === activeChannelId);
+      if (priority) {
+        await this.loadChannelData(priority.serverId, priority.channelId);
+      }
+      const rest = serverChs.filter((c) => c.channelId !== activeChannelId);
+      const batchMsgs: Record<string, MessageView[]> = {};
+      const batchMems: Record<string, MemberView[]> = {};
+      await Promise.all(
+        rest.map(async (c) => {
+          const data = await this.fetchChannelData(c.serverId, c.channelId);
+          if (data) {
+            const k = channelKey(c.serverId, c.channelId);
+            batchMsgs[k] = data.msgs;
+            batchMems[k] = data.members;
+          }
+        }),
+      );
+      if (epoch === this.refreshEpoch && (Object.keys(batchMsgs).length > 0 || Object.keys(batchMems).length > 0)) {
+        this.emit({
+          messagesByChannel: { ...this.state.messagesByChannel, ...batchMsgs },
+          membersByChannel: { ...this.state.membersByChannel, ...batchMems },
+        });
+      }
     }
   };
 
   connectWS = () => {
+    if (!this.state.authenticated) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -609,6 +809,7 @@ class ChatStore {
   };
 
   private scheduleReconnect() {
+    if (!this.state.authenticated) return;
     if (this.reconnectTimer !== null) return;
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(this.reconnectDelay * 1.8, 15000);
@@ -625,7 +826,7 @@ class ChatStore {
     }
     if (type === "channel.delta") {
       const msg = data as unknown as MessageView;
-      if (!msg.serverId || !msg.channelId) return;
+      if (!msg.serverId || !msg.channelId || msg.kind === "retract_notice") return;
       this.appendMessage(msg);
       return;
     }
@@ -635,27 +836,42 @@ class ChatStore {
       if (sid && cid) void this.loadChannelData(sid, cid);
       return;
     }
+    if (type === "channel.member_removed") {
+      const sid = String(data.serverId ?? "");
+      const cid = String(data.channelId ?? "");
+      if (sid && cid) void this.loadChannelData(sid, cid);
+      return;
+    }
     if (type === "message.retracted") {
+      const sid = String(data.serverId ?? "");
       const cid = String(data.channelId ?? "");
       const targetId = String(data.targetMessageId ?? "");
       const next: Record<string, MessageView[]> = { ...this.state.messagesByChannel };
       for (const [key, list] of Object.entries(next)) {
-        if (key.endsWith(`:${cid}`)) {
-          next[key] = list.map((m) => (m.messageId === targetId ? { ...m, retracted: true, text: "" } : m));
+        if ((sid && key === channelKey(sid, cid)) || (!sid && key.endsWith(`:${cid}`))) {
+          next[key] = list.map((m) =>
+            m.messageId === targetId
+              ? { ...m, retracted: true, text: "", attachmentIds: undefined, sticker: undefined, card: undefined }
+              : m,
+          );
         }
       }
-      this.emit({ messagesByChannel: next });
+      const nextReply = this.state.replyTo?.messageId === targetId ? null : this.state.replyTo;
+      this.emit({ messagesByChannel: next, replyTo: nextReply });
       return;
     }
     if (type === "dm.request") {
       const req: PendingDMRequest = {
-        channelId: bytesToHex(data.ChannelID ?? data.channelId),
-        initiatorLeaf: bytesToHex(data.InitiatorLeaf ?? data.initiatorLeaf),
-        targetLeaf: bytesToHex(data.TargetLeaf ?? data.targetLeaf),
-        expiresAtMs: Number(data.ExpiresAtMs ?? data.expiresAtMs ?? 0),
-        serverId: this.state.activeServerId,
+        channelId: bytesToHex(data.channelId ?? data.ChannelID),
+        initiatorLeaf: bytesToHex(data.initiatorLeaf ?? data.InitiatorLeaf),
+        targetLeaf: bytesToHex(data.targetLeaf ?? data.TargetLeaf),
+        expiresAtMs: Number(data.expiresAtMs ?? data.ExpiresAtMs ?? 0),
+        serverId: String(data.serverId ?? "") || this.state.activeServerId,
       };
-      if (req.channelId && !this.state.pendingDMRequests.some((r) => r.channelId === req.channelId)) {
+      const dup = this.state.pendingDMRequests.some(
+        (r) => r.channelId === req.channelId && (r.serverId ?? "") === (req.serverId ?? ""),
+      );
+      if (req.channelId && !dup) {
         this.emit({ pendingDMRequests: [...this.state.pendingDMRequests, req] });
       }
       return;
@@ -671,17 +887,22 @@ class ChatStore {
   }
 
   private appendMessage(msg: MessageView) {
+    if (msg.kind === "retract_notice") return;
     const key = channelKey(msg.serverId, msg.channelId);
     const cur = this.state.messagesByChannel[key] ?? [];
     if (cur.some((m) => m.messageId === msg.messageId)) return;
     const nextList = [...cur, msg].sort((a, b) => a.channelSeq - b.channelSeq);
+    const ch = this.state.channels.find((c) => c.serverId === msg.serverId && c.channelId === msg.channelId);
+    const isPersonal = ch?.kind === "personal";
     const isSelf = this.state.leaves.some((l) => l.leafPub === msg.senderLeaf);
+    const visiblyOpen = !isNarrowViewport() || this.state.mobileInDetail;
     const isViewing =
+      visiblyOpen &&
       this.state.activeTab === "chats" &&
       this.state.activeServerId === msg.serverId &&
       this.state.activeChannelId === msg.channelId;
     const nextUnread =
-      !isSelf && !isViewing
+      !isSelf && !isViewing && !isPersonal
         ? { ...this.state.unreadByChannel, [key]: (this.state.unreadByChannel[key] ?? 0) + 1 }
         : this.state.unreadByChannel;
     this.emit({
@@ -690,10 +911,10 @@ class ChatStore {
         [key]: nextList,
       },
       unreadByChannel: nextUnread,
-      channels: this.state.channels.map((ch) =>
-        ch.serverId === msg.serverId && ch.channelId === msg.channelId
-          ? { ...ch, lastSeq: Math.max(ch.lastSeq, msg.channelSeq) }
-          : ch,
+      channels: this.state.channels.map((c) =>
+        c.serverId === msg.serverId && c.channelId === msg.channelId
+          ? { ...c, lastSeq: Math.max(c.lastSeq, msg.channelSeq) }
+          : c,
       ),
     });
   }
@@ -705,29 +926,68 @@ class ChatStore {
 
   selectServer = async (serverId: string) => {
     const serverChs = this.state.channels.filter((c) => c.serverId === serverId);
-    const firstCh = serverChs.find((c) => c.kind !== "personal") ?? serverChs[0];
+    const firstCh = serverChs.find((c) => c.kind !== "personal");
     const nextChId = firstCh?.channelId ?? "";
+    const srv = this.state.servers.find((s) => s.serverId === serverId);
+    const srvLeaves = srv ? this.state.leaves.filter((l) => l.rootPub === srv.rootPub) : this.state.leaves;
+    const nextLeaf = firstCh?.leafPub || (srvLeaves.some((l) => l.leafPub === this.state.activeLeafPub) ? this.state.activeLeafPub : srvLeaves[0]?.leafPub ?? "");
+    const nextUnread =
+      nextChId && !isNarrowViewport()
+        ? { ...this.state.unreadByChannel, [channelKey(serverId, nextChId)]: 0 }
+        : this.state.unreadByChannel;
     this.emit({
       activeServerId: serverId,
       activeChannelId: nextChId,
+      activeLeafPub: nextLeaf,
+      unreadByChannel: nextUnread,
       mobileInDetail: false,
+      inspectorOpen: false,
       replyTo: null,
       directedTargetLeaf: "",
       allowPlaintextDM: false,
     });
     if (serverChs.length > 0) {
-      await Promise.all(serverChs.map((c) => this.loadChannelData(c.serverId, c.channelId)));
+      const batchMsgs: Record<string, MessageView[]> = {};
+      const batchMems: Record<string, MemberView[]> = {};
+      await Promise.all(
+        serverChs.map(async (c) => {
+          const data = await this.fetchChannelData(c.serverId, c.channelId);
+          if (data) {
+            const k = channelKey(c.serverId, c.channelId);
+            batchMsgs[k] = data.msgs;
+            batchMems[k] = data.members;
+          }
+        }),
+      );
+      if (this.state.activeServerId === serverId && Object.keys(batchMsgs).length > 0) {
+        this.emit({
+          messagesByChannel: { ...this.state.messagesByChannel, ...batchMsgs },
+          membersByChannel: { ...this.state.membersByChannel, ...batchMems },
+        });
+      }
     }
   };
 
   selectChannel = async (serverId: string, channelId: string) => {
     const ch = this.state.channels.find((c) => c.serverId === serverId && c.channelId === channelId);
     const key = channelKey(serverId, channelId);
+    if (ch?.kind === "personal") {
+      this.emit({
+        activeServerId: serverId,
+        activeTab: "moments",
+        mobileInDetail: false,
+        inspectorOpen: false,
+        replyTo: null,
+        directedTargetLeaf: "",
+      });
+      await this.loadChannelData(serverId, channelId);
+      return;
+    }
     this.emit({
       activeServerId: serverId,
       activeChannelId: channelId,
       activeLeafPub: ch?.leafPub || this.state.activeLeafPub,
-      activeTab: ch?.kind === "personal" ? "moments" : "chats",
+      activeTab: "chats",
       mobileInDetail: true,
       unreadByChannel: { ...this.state.unreadByChannel, [key]: 0 },
       replyTo: null,
@@ -768,14 +1028,11 @@ class ChatStore {
 
   importSticker = async (file: File) => {
     const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     const view = await apiJSON<StickerView>("/api/stickers/import", {
       method: "POST",
       body: JSON.stringify({
         contentType: file.type || "image/png",
-        dataBase64: btoa(bin),
+        dataBase64: bytesToBase64(new Uint8Array(buf)),
         alt: file.name.replace(/\.[^.]+$/, "").slice(0, 32),
       }),
     });
@@ -811,7 +1068,9 @@ class ChatStore {
       }),
     });
     this.appendMessage(sent);
-    this.emit({ directedTargetLeaf: "" });
+    if (this.state.activeChannelId === activeChannelId && this.state.directedTargetLeaf === directedTargetLeaf) {
+      this.emit({ directedTargetLeaf: "" });
+    }
   };
 
   stageAttachment = async (file: File, targetChannelId?: string) => {
@@ -820,17 +1079,15 @@ class ChatStore {
     if (!activeServerId || !chId || !activeLeafPub) return null;
     const ch = channels.find((c) => c.serverId === activeServerId && c.channelId === chId);
     const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const ct = file.type || "application/octet-stream";
     const res = await apiJSON<{ objectId: string; sizeBytes: number; fileKey?: string }>("/api/media/upload", {
       method: "POST",
       body: JSON.stringify({
         serverId: activeServerId,
         channelId: chId,
         uploaderLeaf: activeLeafPub,
-        contentType: file.type || "application/octet-stream",
-        dataBase64: btoa(bin),
+        contentType: ct,
+        dataBase64: bytesToBase64(new Uint8Array(buf)),
         encrypt: ch?.kind === "dm",
       }),
     });
@@ -838,8 +1095,9 @@ class ChatStore {
     const item: PendingAttachment = {
       objectId: res.objectId,
       previewUrl,
-      contentType: file.type || "application/octet-stream",
+      contentType: ct,
       channelId: chId,
+      fileKey: res.fileKey,
     };
     this.emit({ pendingAttachments: [...this.state.pendingAttachments, item] });
     return item;
@@ -885,15 +1143,28 @@ class ChatStore {
     await this.loadChannelData(ch.serverId, ch.channelId);
   };
 
+  private fetchChannelData = async (serverId: string, channelId: string): Promise<{ msgs: MessageView[]; members: MemberView[] } | null> => {
+    try {
+      const [msgs, members] = await Promise.all([
+        apiJSON<MessageView[]>(`/api/channels/messages?serverId=${encodeURIComponent(serverId)}&channelId=${encodeURIComponent(channelId)}`),
+        apiJSON<MemberView[]>(`/api/channels/members?serverId=${encodeURIComponent(serverId)}&channelId=${encodeURIComponent(channelId)}`),
+      ]);
+      return {
+        msgs: (msgs ?? []).filter((m) => m.kind !== "retract_notice"),
+        members: members ?? [],
+      };
+    } catch {
+      return null;
+    }
+  };
+
   loadChannelData = async (serverId: string, channelId: string) => {
+    const data = await this.fetchChannelData(serverId, channelId);
+    if (!data) return;
     const key = channelKey(serverId, channelId);
-    const [msgs, members] = await Promise.all([
-      apiJSON<MessageView[]>(`/api/channels/messages?serverId=${encodeURIComponent(serverId)}&channelId=${encodeURIComponent(channelId)}`).catch(() => []),
-      apiJSON<MemberView[]>(`/api/channels/members?serverId=${encodeURIComponent(serverId)}&channelId=${encodeURIComponent(channelId)}`).catch(() => []),
-    ]);
     this.emit({
-      messagesByChannel: { ...this.state.messagesByChannel, [key]: msgs ?? [] },
-      membersByChannel: { ...this.state.membersByChannel, [key]: members ?? [] },
+      messagesByChannel: { ...this.state.messagesByChannel, [key]: data.msgs },
+      membersByChannel: { ...this.state.membersByChannel, [key]: data.members },
     });
   };
 
@@ -943,8 +1214,8 @@ class ChatStore {
     for (const l of this.state.leaves.filter((x) => x.rootPub === rootPub)) {
       await this.registerLeaf(srv.serverId, l.leafPub).catch(() => undefined);
     }
+    this.emit({ activeServerId: srv.serverId, activeChannelId: "", activeTab: "chats", mobileInDetail: false, activeModal: null });
     await this.refreshAll();
-    this.emit({ activeServerId: srv.serverId, activeTab: "chats", mobileInDetail: false, activeModal: null });
     return srv;
   };
 
@@ -1025,13 +1296,18 @@ class ChatStore {
     }
     let sent: MessageView;
     if (ch?.kind === "dm") {
+      const dmAtts = staged
+        .filter((a) => Boolean(a.fileKey))
+        .map((a) => ({ objectId: a.objectId, fileKey: a.fileKey!, contentType: a.contentType }));
       sent = await apiJSON<MessageView>("/api/dm/send", {
         method: "POST",
         body: JSON.stringify({
           serverId: activeServerId,
           channelId,
-          senderLeaf: activeLeafPub,
+          senderLeaf: ch.leafPub || activeLeafPub,
           text,
+          replyTo: replyTo?.messageId ?? "",
+          attachments: dmAtts,
           allowPlaintextIfForbidden: allowPlaintextDM,
         }),
       });
@@ -1051,12 +1327,17 @@ class ChatStore {
     }
     this.appendMessage(sent);
     this.clearPendingAttachments(channelId);
-    this.emit({ replyTo: null, directedTargetLeaf: "" });
+    const patch: Partial<ChatSnapshot> = {};
+    if (this.state.activeChannelId === channelId) {
+      if (this.state.replyTo?.messageId === replyTo?.messageId) patch.replyTo = null;
+      if (this.state.directedTargetLeaf === directedTargetLeaf) patch.directedTargetLeaf = "";
+    }
+    if (Object.keys(patch).length > 0) this.emit(patch);
   };
 
-  sendComment = async (serverId: string, channelId: string, replyToMessageId: string, text: string) => {
+  sendCardCommand = async (serverId: string, channelId: string, text: string) => {
     const { activeLeafPub, channels } = this.state;
-    if (!activeLeafPub || !text.trim()) return;
+    if (!serverId || !channelId || !activeLeafPub || !text.trim()) return;
     const ch = channels.find((c) => c.serverId === serverId && c.channelId === channelId);
     if (ch && ch.kind === "public") {
       await this.ensurePublicMember(ch, activeLeafPub);
@@ -1068,10 +1349,47 @@ class ChatStore {
         channelId,
         senderLeaf: activeLeafPub,
         text: text.trim(),
+      }),
+    });
+    this.appendMessage(sent);
+  };
+
+  sendComment = async (serverId: string, channelId: string, replyToMessageId: string, text: string, senderLeafOverride?: string) => {
+    const { activeLeafPub, channels } = this.state;
+    const senderLeaf = senderLeafOverride || activeLeafPub;
+    if (!senderLeaf || !text.trim()) return;
+    const ch = channels.find((c) => c.serverId === serverId && c.channelId === channelId);
+    if (ch && ch.kind === "public") {
+      await this.ensurePublicMember(ch, senderLeaf);
+    }
+    const sent = await apiJSON<MessageView>("/api/channels/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        serverId,
+        channelId,
+        senderLeaf,
+        text: text.trim(),
         replyTo: replyToMessageId,
       }),
     });
     this.appendMessage(sent);
+  };
+
+  sendBroadcastPost = async (serverId: string, channelId: string, senderLeaf: string, text: string) => {
+    const staged = this.state.pendingAttachments.filter((a) => a.channelId === channelId);
+    if (!serverId || !channelId || !senderLeaf || (!text.trim() && staged.length === 0)) return;
+    const sent = await apiJSON<MessageView>("/api/channels/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        serverId,
+        channelId,
+        senderLeaf,
+        text: text.trim(),
+        attachmentIds: staged.map((a) => a.objectId),
+      }),
+    });
+    this.appendMessage(sent);
+    this.clearPendingAttachments(channelId);
   };
 
   retractMessage = async (msg: MessageView) => {
@@ -1086,11 +1404,17 @@ class ChatStore {
     });
     const key = channelKey(msg.serverId, msg.channelId);
     const list = this.state.messagesByChannel[key] ?? [];
+    const nextReply = this.state.replyTo?.messageId === msg.messageId ? null : this.state.replyTo;
     this.emit({
       messagesByChannel: {
         ...this.state.messagesByChannel,
-        [key]: list.map((m) => (m.messageId === msg.messageId ? { ...m, retracted: true, text: "" } : m)),
+        [key]: list.map((m) =>
+          m.messageId === msg.messageId
+            ? { ...m, retracted: true, text: "", attachmentIds: undefined, sticker: undefined, card: undefined }
+            : m,
+        ),
       },
+      replyTo: nextReply,
     });
   };
 
@@ -1126,35 +1450,14 @@ class ChatStore {
     return res.inserted;
   };
 
-  uploadAttachment = async (file: File) => {
-    const { activeServerId, activeChannelId, activeLeafPub, channels } = this.state;
-    if (!activeServerId || !activeChannelId || !activeLeafPub) return null;
-    const ch = channels.find((c) => c.serverId === activeServerId && c.channelId === activeChannelId);
-    const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return apiJSON<{ objectId: string; sizeBytes: number; fileKey?: string }>("/api/media/upload", {
-      method: "POST",
-      body: JSON.stringify({
-        serverId: activeServerId,
-        channelId: activeChannelId,
-        uploaderLeaf: activeLeafPub,
-        contentType: file.type || "application/octet-stream",
-        dataBase64: btoa(bin),
-        encrypt: ch?.kind === "dm",
-      }),
-    });
-  };
-
-  setRole = async (targetLeaf: string, role: string) => {
+  setRole = async (targetLeaf: string, role: string, actorLeafOverride?: string) => {
     const { activeServerId, activeChannelId, activeLeafPub } = this.state;
     await apiJSON("/api/channels/role", {
       method: "POST",
       body: JSON.stringify({
         serverId: activeServerId,
         channelId: activeChannelId,
-        actorLeaf: activeLeafPub,
+        actorLeaf: actorLeafOverride || activeLeafPub,
         targetLeaf,
         role,
       }),
@@ -1162,14 +1465,14 @@ class ChatStore {
     await this.syncChannel(activeServerId, activeChannelId);
   };
 
-  banLeaf = async (targetLeaf: string) => {
+  banLeaf = async (targetLeaf: string, actorLeafOverride?: string) => {
     const { activeServerId, activeChannelId, activeLeafPub } = this.state;
     await apiJSON("/api/channels/ban", {
       method: "POST",
       body: JSON.stringify({
         serverId: activeServerId,
         channelId: activeChannelId,
-        actorLeaf: activeLeafPub,
+        actorLeaf: actorLeafOverride || activeLeafPub,
         targetLeaf,
       }),
     });
@@ -1199,6 +1502,7 @@ class ChatStore {
       method: "POST",
       body: JSON.stringify({ serverId, mode }),
     });
+    this.emit({ presenceMode: mode });
   };
 
   exportContactCard = async (serverId: string, leafPub: string, note: string) => {
@@ -1244,7 +1548,9 @@ class ChatStore {
       }),
     });
     this.emit({
-      pendingDMRequests: this.state.pendingDMRequests.filter((r) => r.channelId !== req.channelId),
+      pendingDMRequests: this.state.pendingDMRequests.filter(
+        (r) => !(r.channelId === req.channelId && (r.serverId || this.state.activeServerId) === serverId),
+      ),
     });
     await this.refreshAll();
     await this.selectChannel(serverId, req.channelId);
@@ -1262,7 +1568,9 @@ class ChatStore {
       }),
     });
     this.emit({
-      pendingDMRequests: this.state.pendingDMRequests.filter((r) => r.channelId !== req.channelId),
+      pendingDMRequests: this.state.pendingDMRequests.filter(
+        (r) => !(r.channelId === req.channelId && (r.serverId || this.state.activeServerId) === serverId),
+      ),
     });
   };
 
@@ -1275,6 +1583,9 @@ class ChatStore {
   };
 
   saveStylePack = async (pack: InstalledStylePack) => {
+    if (BUILTIN_STYLE_PACKS.some((b) => b.packId === pack.packId) && !pack.builtin) {
+      throw new Error("cannot overwrite builtin style pack");
+    }
     await apiJSON("/api/style-packs", {
       method: "POST",
       body: JSON.stringify({
@@ -1294,10 +1605,15 @@ class ChatStore {
   };
 
   deleteStylePack = async (packId: string) => {
+    if (BUILTIN_STYLE_PACKS.some((b) => b.packId === packId)) return;
     await apiJSON(`/api/style-packs?packId=${encodeURIComponent(packId)}`, { method: "DELETE" });
     const next = this.state.stylePacks.filter((p) => p.packId !== packId);
-    const resolved = this.applyStyles(next, this.state.styleSlotPrefs, this.state.theme);
-    this.emit({ stylePacks: next, resolvedStyle: resolved });
+    const nextPrefs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(this.state.styleSlotPrefs)) {
+      if (v !== packId) nextPrefs[k] = v;
+    }
+    const resolved = this.applyStyles(next, nextPrefs, this.state.theme);
+    this.emit({ stylePacks: next, styleSlotPrefs: nextPrefs, resolvedStyle: resolved });
   };
 
   setSlotPref = async (slot: SingularSlotName, packId: string) => {
@@ -1325,22 +1641,14 @@ class ChatStore {
       throw new Error(err.error || `HTTP ${res.status}`);
     }
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "resonare-backup.rsonexp2";
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, "resonare-backup.rsonexp2");
   };
 
   importBackup = async (file: File, passphrase: string) => {
     const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     const summary = await apiJSON<BackupSummary>("/api/import/backup", {
       method: "POST",
-      body: JSON.stringify({ passphrase, dataBase64: btoa(bin) }),
+      body: JSON.stringify({ passphrase, dataBase64: bytesToBase64(new Uint8Array(buf)) }),
     });
     await this.refreshAll();
     return summary;
@@ -1354,12 +1662,7 @@ class ChatStore {
     );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `channel-archive.${format}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `channel-archive.${format}`);
   };
 }
 

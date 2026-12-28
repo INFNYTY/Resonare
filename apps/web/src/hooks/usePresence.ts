@@ -1,44 +1,52 @@
 import { useEffect, useRef, useState } from "react";
 
 export function usePresence(open: boolean, exitMs = 200): { mounted: boolean; state: "enter" | "exit" } {
-  const [mounted, setMounted] = useState(open);
-  const [state, setState] = useState<"enter" | "exit">(open ? "enter" : "exit");
+  const [exiting, setExiting] = useState(false);
+  const prevOpenRef = useRef(open);
   const timerRef = useRef<number | null>(null);
+
+  if (prevOpenRef.current && !open && !exiting) {
+    setExiting(true);
+  } else if (open && exiting) {
+    setExiting(false);
+  }
+  prevOpenRef.current = open;
 
   useEffect(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    if (open) {
-      setMounted(true);
-      setState("enter");
-      return;
-    }
-    if (mounted) {
-      setState("exit");
+    if (!open && exiting) {
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
-        setMounted(false);
+        setExiting(false);
       }, exitMs);
     }
-  }, [open, exitMs, mounted]);
-
-  useEffect(() => {
     return () => {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
     };
-  }, []);
+  }, [open, exiting, exitMs]);
 
-  return { mounted, state };
+  return {
+    mounted: open || exiting,
+    state: open ? "enter" : "exit",
+  };
 }
 
-export function useLastValue<T>(value: T | null | undefined): T | null {
-  const ref = useRef<T | null>(value ?? null);
-  if (value !== null && value !== undefined) {
-    ref.current = value;
-  }
-  return value !== null && value !== undefined ? value : ref.current;
+export function useLastValue<T>(value: T | null | undefined, active = true): T | null {
+  const [cached, setCached] = useState<T | null>(value ?? null);
+
+  useEffect(() => {
+    if (value !== null && value !== undefined) {
+      setCached(value);
+    } else if (!active) {
+      setCached(null);
+    }
+  }, [value, active]);
+
+  return value !== null && value !== undefined ? value : cached;
 }

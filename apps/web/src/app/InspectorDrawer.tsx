@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { chatStore, type ChannelView, type ChatSnapshot, type MemberView, type ServerView } from "../store/chatStore";
@@ -10,9 +11,32 @@ interface InspectorProps {
   t: Translator;
 }
 
+type ConfirmAction = null | { kind: "leave" } | { kind: "destroyDM" } | { kind: "ban"; leafPub: string };
+
+function roleLabel(role: string, t: Translator): string {
+  if (role === "owner") return t("inspector.roleOwner");
+  if (role === "admin") return t("inspector.roleAdmin");
+  return t("inspector.roleMember");
+}
+
 export function InspectorDrawer({ snap, server, channel, members, t }: InspectorProps) {
-  const { mounted, state } = usePresence(Boolean(snap.inspectorOpen && channel), 210);
-  const viewChannel = useLastValue(channel);
+  const open = Boolean(snap.inspectorOpen && channel);
+  const { mounted, state } = usePresence(open, 210);
+  const viewChannel = useLastValue(channel, mounted);
+  const viewMembers = useLastValue(members, mounted) ?? [];
+  const [confirm, setConfirm] = useState<ConfirmAction>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirm(null);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") chatStore.setInspectorOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
 
   if (!mounted || !viewChannel) return null;
 
@@ -20,7 +44,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
   const pol = server?.policy;
   const retentionHours = pol && pol.ret_sec > 0 ? Math.round(pol.ret_sec / 3600) : 0;
   const dmE2EEActive = isDM && (pol?.dm_e2ee ?? true);
-  const myRole = members.find((m) => m.leafPub === viewChannel.leafPub)?.role ?? "member";
+  const myRole = viewMembers.find((m) => m.leafPub === viewChannel.leafPub)?.role ?? "member";
   const isOwner = myRole === "owner";
   const canBan = isOwner || myRole === "admin";
 
@@ -33,7 +57,12 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
   };
 
   return (
-    <aside className={`app-inspector ${state === "exit" ? "app-inspector-exit" : ""}`}>
+    <aside
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("inspector.title")}
+      className={`app-inspector ${state === "exit" ? "app-inspector-exit" : ""}`}
+    >
       <div className="app-inspector-head">
         <strong style={{ fontSize: 14 }}>{t("inspector.title")}</strong>
         <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setInspectorOpen(false)}>
@@ -82,8 +111,8 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
 
         {!isDM && (
           <section className="app-inspector-section">
-            <div className="app-inspector-label">{t("inspector.members", { count: String(members.length) })}</div>
-            {members.map((m) => {
+            <div className="app-inspector-label">{t("inspector.members", { count: String(viewMembers.length) })}</div>
+            {viewMembers.map((m) => {
               const muted = snap.mutedLeaves.includes(m.leafPub);
               const isSelf = m.leafPub === viewChannel.leafPub;
               return (
@@ -93,7 +122,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
                       {labelForLeaf(m.leafPub)}
                     </div>
                     <div className="rsr-mono" style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>
-                      {m.role} · {m.leafPub.slice(0, 8)}
+                      {roleLabel(m.role, t)} · {m.leafPub.slice(0, 8)}
                     </div>
                   </div>
                   {!isSelf && (
@@ -109,7 +138,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
                         <button
                           type="button"
                           className="rsr-btn app-btn-sm"
-                          onClick={() => void chatStore.setRole(m.leafPub, m.role === "admin" ? "member" : "admin")}
+                          onClick={() => void chatStore.setRole(m.leafPub, m.role === "admin" ? "member" : "admin", viewChannel.leafPub).catch(chatStore.showError)}
                         >
                           {m.role === "admin" ? t("inspector.setMember") : t("inspector.setAdmin")}
                         </button>
@@ -118,11 +147,32 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
                         <button
                           type="button"
                           className="rsr-btn app-btn-sm app-btn-danger"
-                          onClick={() => void chatStore.banLeaf(m.leafPub)}
+                          onClick={() => setConfirm({ kind: "ban", leafPub: m.leafPub })}
                         >
                           {t("inspector.ban")}
                         </button>
                       )}
+                    </div>
+                  )}
+                  {confirm?.kind === "ban" && confirm.leafPub === m.leafPub && (
+                    <div className="app-confirm-box" style={{ width: "100%" }}>
+                      <span>{t("inspector.banConfirm")}</span>
+                      <div className="app-row" style={{ justifyContent: "flex-end", gap: 6 }}>
+                        <button type="button" className="rsr-btn app-btn-sm" onClick={() => setConfirm(null)}>
+                          {t("common.cancel")}
+                        </button>
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm app-btn-danger"
+                          onClick={() => {
+                            const target = confirm.leafPub;
+                            setConfirm(null);
+                            void chatStore.banLeaf(target, viewChannel.leafPub).catch(chatStore.showError);
+                          }}
+                        >
+                          {t("common.confirm")}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -160,11 +210,35 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
               {t("inspector.exportMD")}
             </button>
           </div>
-          {isDM ? (
+          {confirm?.kind === "destroyDM" || confirm?.kind === "leave" ? (
+            <div className="app-confirm-box">
+              <span>{confirm.kind === "destroyDM" ? t("inspector.destroyDMConfirm") : t("inspector.leaveConfirm")}</span>
+              <div className="app-row" style={{ justifyContent: "flex-end", gap: 6 }}>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => setConfirm(null)}>
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="rsr-btn app-btn-sm app-btn-danger"
+                  onClick={() => {
+                    const kind = confirm.kind;
+                    setConfirm(null);
+                    if (kind === "destroyDM") {
+                      void chatStore.destroyDM(viewChannel.serverId, viewChannel.channelId, viewChannel.leafPub).catch(chatStore.showError);
+                    } else {
+                      void chatStore.leaveChannel(viewChannel.serverId, viewChannel.channelId, viewChannel.leafPub).catch(chatStore.showError);
+                    }
+                  }}
+                >
+                  {t("common.confirm")}
+                </button>
+              </div>
+            </div>
+          ) : isDM ? (
             <button
               type="button"
               className="rsr-btn app-btn-sm app-btn-danger"
-              onClick={() => void chatStore.destroyDM(viewChannel.serverId, viewChannel.channelId, viewChannel.leafPub).catch(chatStore.showError)}
+              onClick={() => setConfirm({ kind: "destroyDM" })}
             >
               {t("inspector.destroyDM")}
             </button>
@@ -172,7 +246,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
             <button
               type="button"
               className="rsr-btn app-btn-sm app-btn-danger"
-              onClick={() => void chatStore.leaveChannel(viewChannel.serverId, viewChannel.channelId, viewChannel.leafPub).catch(chatStore.showError)}
+              onClick={() => setConfirm({ kind: "leave" })}
             >
               {t("inspector.leaveChannel")}
             </button>

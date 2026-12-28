@@ -37,7 +37,18 @@ function ChatHost() {
   const snap = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot);
   const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
   const toastPresence = usePresence(Boolean(snap.toast), 170);
-  const lastToast = useLastValue(snap.toast);
+  const lastToast = useLastValue(snap.toast, toastPresence.mounted);
+  const lastKind = useLastValue(snap.toastKind, toastPresence.mounted) ?? "info";
+
+  const toastEl = toastPresence.mounted && lastToast ? (
+    <div
+      role="status"
+      aria-live={lastKind === "error" ? "assertive" : "polite"}
+      className={`app-toast ${lastKind === "error" ? "app-toast-error" : ""} ${toastPresence.state === "exit" ? "app-toast-exit" : ""}`}
+    >
+      {lastToast}
+    </div>
+  ) : null;
 
   if (!snap.initialized) {
     return (
@@ -51,7 +62,12 @@ function ChatHost() {
   }
 
   if (snap.authEnabled && !snap.authenticated) {
-    return <LeafLoginView t={t} toast={snap.toast} />;
+    return (
+      <>
+        <LeafLoginView t={t} />
+        {toastEl}
+      </>
+    );
   }
 
   if (snap.servers.length === 0) {
@@ -59,22 +75,23 @@ function ChatHost() {
       <>
         <OnboardingView snap={snap} t={t} />
         <Modals snap={snap} t={t} />
-        {toastPresence.mounted && lastToast && (
-          <div className={`app-toast ${toastPresence.state === "exit" ? "app-toast-exit" : ""}`}>{lastToast}</div>
-        )}
+        {toastEl}
       </>
     );
   }
 
-  return <ChatWorkspace snap={snap} t={t} />;
+  return (
+    <>
+      <ChatWorkspace snap={snap} t={t} />
+      {toastEl}
+    </>
+  );
 }
 
-function LeafLoginView({ t, toast }: { t: ReturnType<typeof createTranslator>; toast: string | null }) {
+function LeafLoginView({ t }: { t: ReturnType<typeof createTranslator> }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const toastPresence = usePresence(Boolean(toast), 170);
-  const lastToast = useLastValue(toast);
 
   const handleSubmit = async () => {
     setBusy(true);
@@ -110,9 +127,6 @@ function LeafLoginView({ t, toast }: { t: ReturnType<typeof createTranslator>; t
           {t("auth.login")}
         </button>
       </div>
-      {toastPresence.mounted && lastToast && (
-        <div className={`app-toast ${toastPresence.state === "exit" ? "app-toast-exit" : ""}`}>{lastToast}</div>
-      )}
     </div>
   );
 }

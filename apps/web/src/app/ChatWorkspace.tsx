@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CustomSelect } from "../components/CustomSelect";
 import {
   IconBack,
@@ -25,7 +25,7 @@ import { Lightbox } from "../components/Lightbox";
 import { Logo } from "../components/Logo";
 import { MarkdownText } from "../components/MarkdownText";
 import { ProfileSheet } from "../components/ProfileSheet";
-import { useLastValue, usePresence } from "../hooks/usePresence";
+import { usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { channelKey, chatStore, type AppTab, type ChannelView, type ChatSnapshot, type MessageView } from "../store/chatStore";
 import { CardRenderer } from "../stylepacks/CardRenderer";
@@ -80,11 +80,28 @@ function formatInboxTime(ms: number): string {
 function previewText(msg: MessageView | undefined, t: Translator): string {
   if (!msg) return t("inbox.noMessagesYet");
   if (msg.retracted) return t("chat.retracted");
-  if (msg.sticker) return `[${t("sticker.alt")}]`;
-  if (msg.card) return `[${t("chat.cardFallback")}]`;
+  if (msg.sticker) return t("chat.quoteSticker");
+  if (msg.card) return t("chat.quoteCard");
   if (msg.text) return msg.text.replace(/\s+/g, " ").trim();
-  if (msg.attachmentIds && msg.attachmentIds.length > 0) return `[${t("chat.imageAlt")}]`;
+  if (msg.attachmentIds && msg.attachmentIds.length > 0) return t("chat.quoteImage");
   return t("inbox.noMessagesYet");
+}
+
+function quoteSummary(msg: MessageView, t: Translator): string {
+  if (msg.retracted) return t("chat.retracted");
+  if (msg.sticker) return t("chat.quoteSticker");
+  if (msg.card) return msg.card.fallbackText || t("chat.quoteCard");
+  if (msg.text) return msg.text.slice(0, 60);
+  if (msg.attachmentIds && msg.attachmentIds.length > 0) return t("chat.quoteImage");
+  return "";
+}
+
+function isNarrowScreen(): boolean {
+  try {
+    return window.matchMedia("(max-width: 959px)").matches;
+  } catch {
+    return false;
+  }
 }
 
 function isCoarsePointer(): boolean {
@@ -104,14 +121,14 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const [stickerOpen, setStickerOpen] = useState(false);
   const [selectedMsgId, setSelectedMsgId] = useState<string | null>(null);
   const [profileLeaf, setProfileLeaf] = useState<string | null>(null);
+  const [narrow, setNarrow] = useState(isNarrowScreen);
   const plusPresence = usePresence(plusOpen, 140);
   const stickerPresence = usePresence(stickerOpen, 140);
-  const toastPresence = usePresence(Boolean(snap.toast), 170);
-  const lastToast = useLastValue(snap.toast);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const stickerFileRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const plusRef = useRef<HTMLDivElement | null>(null);
   const stickerRef = useRef<HTMLDivElement | null>(null);
   const lastKeyRef = useRef<string>("");
@@ -137,18 +154,42 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const pendingCount = snap.pendingDMRequests.length;
 
   useEffect(() => {
+    const mq = window.matchMedia("(max-width: 959px)");
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
     const el = streamRef.current;
     if (!el || snap.activeTab !== "chats" || !activeChannel) return;
     const channelChanged = lastKeyRef.current !== activeKey;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-    if (channelChanged || nearBottom) {
+    if (channelChanged) {
+      const saved = chatStore.getChannelScroll(activeKey);
       el.scrollTo({
-        top: el.scrollHeight,
-        behavior: channelChanged ? "auto" : "smooth",
+        top: saved !== undefined ? saved : el.scrollHeight,
+        behavior: "auto",
       });
+    } else {
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+      if (nearBottom) {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      }
     }
     lastKeyRef.current = activeKey;
   }, [activeKey, messages.length, snap.activeTab, activeChannel]);
+
+  useEffect(() => {
+    const ta = composerRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, 120)}px`;
+  }, [draft]);
+
+  const handleStreamScroll = useCallback(() => {
+    if (!activeKey || !streamRef.current) return;
+    chatStore.saveChannelScroll(activeKey, streamRef.current.scrollTop);
+  }, [activeKey]);
 
   useEffect(() => {
     if (!plusOpen && !stickerOpen) return;
@@ -165,15 +206,37 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
     return () => document.removeEventListener("mousedown", onDocDown);
   }, [plusOpen, stickerOpen]);
 
-  const leafName = (pub: string) => {
-    const local = snap.leaves.find((l) => l.leafPub === pub);
-    if (local) return local.displayName;
-    const contact = snap.contacts.find((c) => c.leafPub === pub);
-    if (contact?.displayName) return contact.displayName;
-    return pub.slice(0, 8);
-  };
+  const leafName = useCallback(
+    (pub: string) => {
+      const local = snap.leaves.find((l) => l.leafPub === pub);
+      if (local) return local.displayName;
+      const contact = snap.contacts.find((c) => c.leafPub === pub);
+      if (contact?.displayName) return contact.displayName;
+      return pub.slice(0, 8);
+    },
+    [snap.leaves, snap.contacts],
+  );
 
-  const myLeafSet = new Set(snap.leaves.map((l) => l.leafPub));
+  const channelDisplayTitle = useCallback(
+    (ch: ChannelView): string => {
+      if (ch.kind === "dm") {
+        const dm = snap.dms.find((d) => d.serverId === ch.serverId && d.channelId === ch.channelId);
+        if (dm?.peerLeaf) {
+          return leafName(dm.peerLeaf);
+        }
+        const key = channelKey(ch.serverId, ch.channelId);
+        const chMembers = snap.membersByChannel[key] ?? [];
+        const peer = chMembers.find((m) => m.leafPub !== ch.leafPub);
+        if (peer) return leafName(peer.leafPub);
+        if (ch.title && ch.title !== "dm" && ch.title !== "DM") return ch.title;
+        return t("chat.dmPeerFallback");
+      }
+      return ch.title || ch.slug;
+    },
+    [snap.dms, snap.membersByChannel, leafName, t],
+  );
+
+  const myLeafSet = useMemo(() => new Set(snap.leaves.map((l) => l.leafPub)), [snap.leaves]);
 
   const filteredConversations = useMemo(() => {
     const base = chatChannels.filter((ch) => {
@@ -194,8 +257,8 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
           unread: snap.unreadByChannel[key] ?? 0,
         };
       })
-      .sort((a, b) => b.lastTime - a.lastTime || a.channel.title.localeCompare(b.channel.title));
-  }, [chatChannels, filter, snap.messagesByChannel, snap.unreadByChannel]);
+      .sort((a, b) => b.lastTime - a.lastTime || channelDisplayTitle(a.channel).localeCompare(channelDisplayTitle(b.channel)));
+  }, [chatChannels, filter, snap.messagesByChannel, snap.unreadByChannel, channelDisplayTitle]);
 
   const handleSend = async () => {
     const text = draft.trim();
@@ -239,9 +302,10 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
       );
     }
     if (ch.kind === "dm") {
+      const label = channelDisplayTitle(ch);
       return (
         <div className="app-conv-avatar app-conv-avatar-dm">
-          {(ch.title || ch.slug || "D").slice(0, 1).toUpperCase()}
+          {(label || t("chat.dmPeerFallback")).slice(0, 1).toUpperCase()}
         </div>
       );
     }
@@ -334,7 +398,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
       </nav>
 
       {snap.activeTab === "chats" && (
-        <aside className="app-sidebar">
+        <aside className="app-sidebar" inert={narrow && snap.mobileInDetail ? true : undefined}>
           <div className="app-sidebar-head">
             <div className="app-server-picker">
               <CustomSelect
@@ -374,10 +438,12 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
             {filteredConversations.length === 0 ? (
               <div className="app-inbox-empty">
                 <span>{t("nav.noChannels")}</span>
-                <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" onClick={() => chatStore.setModal("channel")}>
-                  <IconPlus size={14} />
-                  <span>{t("nav.newChannel")}</span>
-                </button>
+                {filter !== "dm" && (
+                  <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" onClick={() => chatStore.setModal("channel")}>
+                    <IconPlus size={14} />
+                    <span>{t("nav.newChannel")}</span>
+                  </button>
+                )}
               </div>
             ) : (
               filteredConversations.map(({ channel: ch, last, lastTime, unread }) => {
@@ -392,7 +458,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                     {renderChannelAvatar(ch)}
                     <div className="app-conv-body">
                       <div className="app-conv-top">
-                        <span className="app-conv-title">{ch.title || ch.slug}</span>
+                        <span className="app-conv-title">{channelDisplayTitle(ch)}</span>
                         <span className="app-conv-time">{formatInboxTime(lastTime)}</span>
                       </div>
                       <div className="app-conv-bottom">
@@ -408,7 +474,26 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
         </aside>
       )}
 
-      <main className="app-stage">
+      <main
+        className="app-stage"
+        inert={narrow && snap.activeTab === "chats" && !snap.mobileInDetail ? true : undefined}
+      >
+        {activeServer && !activeServer.connected && (
+          <div className="app-alert-bar app-alert-danger">
+            <span>{t("alert.disconnected")}</span>
+            <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
+              {t("poc.reconnect")}
+            </button>
+          </div>
+        )}
+        {snap.bannedNotice && (
+          <div className="app-alert-bar app-alert-danger">
+            <span>{t("alert.banned")}</span>
+            <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.dismissBannedNotice}>
+              {t("common.close")}
+            </button>
+          </div>
+        )}
         {snap.activeTab === "moments" ? (
           <>
             <header className="app-header">
@@ -450,7 +535,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                 </button>
                 <h1 className="app-header-title">
                   {activeChannel
-                    ? activeChannel.title || activeChannel.slug
+                    ? channelDisplayTitle(activeChannel)
                     : t("brand.name")}
                 </h1>
                 {dmE2EE && <span className="app-header-lock">E2EE</span>}
@@ -471,29 +556,16 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
               )}
             </header>
 
-            {activeServer && !activeServer.connected && (
-              <div className="app-alert-bar app-alert-danger">
-                <span>{t("alert.disconnected")}</span>
-                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
-                  {t("poc.reconnect")}
-                </button>
-              </div>
-            )}
-
             {dmDowngraded && (
               <div className="app-alert-bar">
                 <span>{t("alert.dmPolicyDowngrade")}</span>
-                <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setAllowPlaintextDM(!snap.allowPlaintextDM)}>
-                  {t("alert.allowPlaintextOnce")}
-                </button>
-              </div>
-            )}
-
-            {snap.bannedNotice && (
-              <div className="app-alert-bar app-alert-danger">
-                <span>{t("alert.banned")}</span>
-                <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.dismissBannedNotice}>
-                  {t("common.close")}
+                <button
+                  type="button"
+                  className={`rsr-btn app-btn-sm ${snap.allowPlaintextDM ? "app-pill-active" : ""}`}
+                  aria-pressed={snap.allowPlaintextDM}
+                  onClick={() => chatStore.setAllowPlaintextDM(!snap.allowPlaintextDM)}
+                >
+                  {snap.allowPlaintextDM ? t("chat.dmPlainActive") : t("alert.allowPlaintextOnce")}
                 </button>
               </div>
             )}
@@ -506,7 +578,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
               </div>
             ) : (
               <>
-                <div ref={streamRef} className="app-stream" onClick={() => setSelectedMsgId(null)}>
+                <div ref={streamRef} className="app-stream" onScroll={handleStreamScroll} onClick={() => setSelectedMsgId(null)}>
                   <div className="app-stream-inner">
                     {messages.length === 0 ? (
                       <div className="app-empty">{t("chat.noMessages")}</div>
@@ -589,40 +661,50 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                                       alt={msg.sticker.alt || t("sticker.alt")}
                                       className="app-sticker-img"
                                       loading="lazy"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setLightboxSrc(chatStore.stickerBlobURL(msg.sticker!, msg, activeChannel.leafPub));
-                                      }}
                                     />
                                   </div>
                                 ) : msg.card ? (
-                                  <CardRenderer
-                                    card={msg.card}
-                                    templates={snap.resolvedStyle.cardTemplates}
-                                    t={t}
-                                    onAcceptSync={(offerHex) =>
-                                      void chatStore
-                                        .acceptSyncOffer(offerHex)
-                                        .then((n) => chatStore.showToast(t("chat.syncDone", { count: String(n) })))
-                                        .catch(chatStore.showError)
-                                    }
-                                    onSaveContact={(cardText) =>
-                                      void chatStore
-                                        .importContactCard(msg.serverId, cardText)
-                                        .then(() => chatStore.showToast(t("toast.contactSaved")))
-                                        .catch(chatStore.showError)
-                                    }
-                                    onStartDM={(leafPub) => void chatStore.requestDM(msg.serverId, leafPub).catch(chatStore.showError)}
-                                    onCopy={(val) => {
-                                      void navigator.clipboard?.writeText(val);
-                                      chatStore.showToast(t("common.copied"));
+                                  <div
+                                    onClick={(e) => {
+                                      if ((e.target as HTMLElement).closest("a, button")) return;
+                                      e.stopPropagation();
+                                      setSelectedMsgId(actionsOpen ? null : msg.messageId);
                                     }}
-                                    onSendCommand={(val) => void chatStore.sendMessage(val).catch(chatStore.showError)}
-                                  />
+                                  >
+                                    <CardRenderer
+                                      card={msg.card}
+                                      templates={snap.resolvedStyle.cardTemplates}
+                                      t={t}
+                                      onAcceptSync={(offerHex) =>
+                                        void chatStore
+                                          .acceptSyncOffer(offerHex)
+                                          .then((n) => chatStore.showToast(t("chat.syncDone", { count: String(n) })))
+                                          .catch(chatStore.showError)
+                                      }
+                                      onSaveContact={(cardText) =>
+                                        void chatStore
+                                          .importContactCard(msg.serverId, cardText)
+                                          .then(() => chatStore.showToast(t("toast.contactSaved")))
+                                          .catch(chatStore.showError)
+                                      }
+                                      onStartDM={(leafPub) => void chatStore.requestDM(msg.serverId, leafPub).catch(chatStore.showError)}
+                                      onCopy={(val) => {
+                                        void navigator.clipboard?.writeText(val);
+                                        chatStore.showToast(t("common.copied"));
+                                      }}
+                                      onSendCommand={(val) =>
+                                        void chatStore
+                                          .sendCardCommand(msg.serverId, msg.channelId, val)
+                                          .catch(chatStore.showError)
+                                      }
+                                    />
+                                  </div>
                                 ) : (
                                   <div
                                     className={`app-bubble ${isSelf ? "app-bubble-self" : ""} ${msg.targetLeaf ? "app-bubble-directed" : ""}`}
                                     onClick={(e) => {
+                                      if ((e.target as HTMLElement).closest("a, button")) return;
+                                      if (window.getSelection()?.toString()) return;
                                       e.stopPropagation();
                                       setSelectedMsgId(actionsOpen ? null : msg.messageId);
                                     }}
@@ -630,7 +712,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                                     {msg.targetLeaf && <span className="app-directed-pill">{t("chat.directedLabel")}</span>}
                                     {replyTarget && (
                                       <div className="app-reply-ref">
-                                        {leafName(replyTarget.senderLeaf)}: {replyTarget.text.slice(0, 60)}
+                                        {leafName(replyTarget.senderLeaf)}: {quoteSummary(replyTarget, t)}
                                       </div>
                                     )}
                                     {msg.text && <MarkdownText text={msg.text} />}
@@ -683,6 +765,19 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                                         <span>{t("chat.directed")}</span>
                                       </button>
                                     )}
+                                    {msg.sticker && (
+                                      <button
+                                        type="button"
+                                        className="app-action-chip"
+                                        onClick={() => {
+                                          setLightboxSrc(chatStore.stickerBlobURL(msg.sticker!, msg, activeChannel.leafPub));
+                                          setSelectedMsgId(null);
+                                        }}
+                                      >
+                                        <IconImage size={12} />
+                                        <span>{t("sticker.preview")}</span>
+                                      </button>
+                                    )}
                                     {msg.sticker && !snap.stickers.some((s) => s.sha256 === msg.sticker!.sha256) && (
                                       <button
                                         type="button"
@@ -729,7 +824,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                       <div className="app-composer-chips">
                         {snap.replyTo && (
                           <span className="app-chip">
-                            {t("chat.replyingTo", { text: snap.replyTo.text.slice(0, 32) })}
+                            {t("chat.replyingTo", { text: quoteSummary(snap.replyTo, t).slice(0, 32) })}
                             <button type="button" className="app-link-btn" onClick={() => chatStore.setReplyTo(null)}>×</button>
                           </span>
                         )}
@@ -760,21 +855,27 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                     )}
 
                     <div className="app-composer-row">
-                      <CustomSelect
-                        variant="pill"
-                        placement="up"
-                        value={snap.activeLeafPub}
-                        options={snap.leaves.map((l) => {
-                          const joined = members.some((m) => m.leafPub === l.leafPub);
-                          return {
-                            value: l.leafPub,
-                            label: l.displayName,
-                            meta: activeChannel.kind === "public" && !joined ? t("chat.personaUnjoined") : undefined,
-                          };
-                        })}
-                        onChange={chatStore.setActiveLeaf}
-                        title={t("wb.composer.switchTitle")}
-                      />
+                      {isDM ? (
+                        <span className="app-composer-dm-leaf" title={leafName(activeChannel.leafPub)}>
+                          {leafName(activeChannel.leafPub)}
+                        </span>
+                      ) : (
+                        <CustomSelect
+                          variant="pill"
+                          placement="up"
+                          value={snap.activeLeafPub}
+                          options={snap.leaves.map((l) => {
+                            const joined = members.some((m) => m.leafPub === l.leafPub);
+                            return {
+                              value: l.leafPub,
+                              label: l.displayName,
+                              meta: activeChannel.kind === "public" && !joined ? t("chat.personaUnjoined") : undefined,
+                            };
+                          })}
+                          onChange={chatStore.setActiveLeaf}
+                          title={t("wb.composer.switchTitle")}
+                        />
+                      )}
 
                       {!isDM && (
                       <div ref={stickerRef} className="app-plus-wrap">
@@ -824,18 +925,31 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                             ) : (
                               <div className="app-sticker-grid">
                                 {snap.stickers.map((stk) => (
-                                  <button
-                                    key={stk.sha256}
-                                    type="button"
-                                    className="app-sticker-cell"
-                                    title={stk.alt || t("sticker.alt")}
-                                    onClick={() => {
-                                      setStickerOpen(false);
-                                      void chatStore.sendSticker(stk.sha256).catch(chatStore.showError);
-                                    }}
-                                  >
-                                    <img src={chatStore.stickerBlobURL(stk)} alt={stk.alt || t("sticker.alt")} />
-                                  </button>
+                                  <div key={stk.sha256} className="app-sticker-cell-wrap">
+                                    <button
+                                      type="button"
+                                      className="app-sticker-cell"
+                                      title={stk.alt || t("sticker.alt")}
+                                      onClick={() => {
+                                        setStickerOpen(false);
+                                        void chatStore.sendSticker(stk.sha256).catch(chatStore.showError);
+                                      }}
+                                    >
+                                      <img src={chatStore.stickerBlobURL(stk)} alt={stk.alt || t("sticker.alt")} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="app-sticker-unfav"
+                                      aria-label={t("sticker.remove")}
+                                      title={t("sticker.remove")}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void chatStore.setStickerFavorite(stk.sha256, false).catch(chatStore.showError);
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
                                 ))}
                               </div>
                             )}
@@ -906,6 +1020,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                       </div>
 
                       <textarea
+                        ref={composerRef}
                         className="app-composer-input app-composer-inline"
                         rows={1}
                         value={draft}
@@ -973,9 +1088,6 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
         closeLabel={t("common.close")}
         onClose={() => setLightboxSrc(null)}
       />
-      {toastPresence.mounted && lastToast && (
-        <div className={`app-toast ${toastPresence.state === "exit" ? "app-toast-exit" : ""}`}>{lastToast}</div>
-      )}
     </div>
   );
 }

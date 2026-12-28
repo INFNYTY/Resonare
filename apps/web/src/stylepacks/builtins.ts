@@ -50,6 +50,7 @@ export const BUILTIN_STYLE_PACKS: InstalledStylePack[] = [
         colors: {
           light: {
             "--rsr-bg-canvas": "#f1f4f9",
+            "--rsr-bg-sidebar": "#e6ecf5",
             "--rsr-bubble-self": "#e9f0fb",
           },
           dark: {

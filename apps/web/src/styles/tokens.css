@@ -15,11 +15,13 @@
 
   --rsr-text-primary: #181c28;
   --rsr-text-secondary: #4e586e;
-  --rsr-text-muted: #748099;
+  --rsr-text-muted: #525866;
 
   --rsr-brand-pink: #fa86c4;
   --rsr-brand-blue: #87ceeb;
   --rsr-brand-ink: #181c28;
+  --rsr-link: #0369a1;
+  --rsr-accent-ink: #0284c7;
   --rsr-brand-soft-pink: rgba(250, 134, 196, 0.14);
   --rsr-brand-soft-blue: rgba(135, 206, 235, 0.18);
   --rsr-brand-grad: linear-gradient(135deg, var(--rsr-brand-pink), var(--rsr-brand-blue));
@@ -75,6 +77,8 @@
   --rsr-brand-pink: #fa86c4;
   --rsr-brand-blue: #87ceeb;
   --rsr-brand-ink: #141720;
+  --rsr-link: #87ceeb;
+  --rsr-accent-ink: #87ceeb;
   --rsr-brand-soft-pink: rgba(250, 134, 196, 0.16);
   --rsr-brand-soft-blue: rgba(135, 206, 235, 0.16);
   --rsr-brand-grad: linear-gradient(135deg, var(--rsr-brand-pink), var(--rsr-brand-blue));

@@ -147,6 +147,7 @@ class LeafClientStore {
     ws.onclose = () => {
       if (this.ws === ws) {
         this.ws = null;
+        this.pending.clear();
         this.update({ wsStatus: "closed" });
       }
     };
