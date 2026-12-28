@@ -16,4 +16,6 @@ const (
 	EventChannelDelta = "channel.delta"
 	EventSynced       = "channel.synced"
 	EventDMRequest    = "dm.request"
+
+	MaxWSReadBytes = 4 * 1024 * 1024
 )

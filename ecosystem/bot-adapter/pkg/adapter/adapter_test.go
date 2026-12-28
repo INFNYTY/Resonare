@@ -14,6 +14,7 @@ import (
 
 func TestAdapterWebhookBridgeArchiveAndAgent(t *testing.T) {
 	var sentText string
+	var sentTargetLeaf string
 	var syncTarget string
 	var webhookGot bool
 
@@ -23,8 +24,9 @@ func TestAdapterWebhookBridgeArchiveAndAgent(t *testing.T) {
 			var req leafclient.SendMessageRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			sentText = req.Text
+			sentTargetLeaf = req.TargetLeaf
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(leafclient.MessageView{Text: req.Text})
+			_ = json.NewEncoder(w).Encode(leafclient.MessageView{Text: req.Text, TargetLeaf: req.TargetLeaf})
 		case leafclient.PathSyncOffer:
 			var req leafclient.SyncOfferRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -86,8 +88,21 @@ func TestAdapterWebhookBridgeArchiveAndAgent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ai agent handler: %v", err)
 	}
-	if sentText != "echo:hello" {
-		t.Fatalf("expected echo:hello, got %q", sentText)
+	if sentText != "echo:hello" || sentTargetLeaf != "" {
+		t.Fatalf("expected echo:hello with empty target, got %q %q", sentText, sentTargetLeaf)
+	}
+
+	if err := rt.HandleMessage(ctx, leafclient.MessageView{
+		ServerID:   "srv1",
+		ChannelID:  "ch1",
+		SenderLeaf: "alice-leaf",
+		TargetLeaf: "bot-leaf-hex",
+		Text:       "secret prompt",
+	}); err != nil {
+		t.Fatalf("ai agent whisper handler: %v", err)
+	}
+	if sentText != "echo:secret prompt" || sentTargetLeaf != "alice-leaf" {
+		t.Fatalf("expected echo:secret prompt targeting alice-leaf, got %q %q", sentText, sentTargetLeaf)
 	}
 
 	bridgeTS := httptest.NewServer(rt.BridgeHandler())

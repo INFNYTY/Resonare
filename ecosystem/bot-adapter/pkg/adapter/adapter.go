@@ -173,11 +173,15 @@ func AIAgentHandler(botLeaf string, replyFn func(ctx context.Context, prompt str
 		if err != nil {
 			return err
 		}
+		replyTarget := ""
+		if msg.TargetLeaf != "" {
+			replyTarget = msg.SenderLeaf
+		}
 		_, err = c.SendMessage(ctx, leafclient.SendMessageRequest{
 			ServerID:   msg.ServerID,
 			ChannelID:  msg.ChannelID,
 			SenderLeaf: botLeaf,
-			TargetLeaf: msg.TargetLeaf,
+			TargetLeaf: replyTarget,
 			Text:       reply,
 			ReplyTo:    msg.MessageID,
 		})

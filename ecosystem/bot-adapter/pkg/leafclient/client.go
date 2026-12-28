@@ -152,6 +152,7 @@ func (c *Client) Subscribe(ctx context.Context, handler func(Event)) error {
 			}
 			continue
 		}
+		ws.SetReadLimit(MaxWSReadBytes)
 		backoff = 300 * time.Millisecond
 		for {
 			_, data, err := ws.Read(ctx)
