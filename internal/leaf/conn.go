@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,9 +39,10 @@ type ServerConn struct {
 	ws        *websocket.Conn
 	writeCh   chan []byte
 	pending   map[uint64]chan protocol.RPCResponse
-	connected bool
-	policy    *protocol.ServerPolicyPayload
-	serverPub []byte
+	connected  bool
+	policy     *protocol.ServerPolicyPayload
+	serverPub  []byte
+	hostServer string
 }
 
 type connOptions struct {
@@ -158,11 +160,15 @@ func (c *ServerConn) ConnectOnce(ctx context.Context, inviteToken []byte) (proto
 			return fail(err)
 		}
 	}
+	if !authRes.Registered {
+		return fail(ErrUnauthorized)
+	}
 
 	c.mu.Lock()
 	c.connected = true
 	c.policy = &pol
 	c.serverPub = append([]byte(nil), hello.ServerPub...)
+	c.hostServer = hello.HostServer
 	c.mu.Unlock()
 
 	if c.onState != nil {
@@ -203,6 +209,9 @@ func (c *ServerConn) reconnectLoop() {
 		_, err := c.ConnectOnce(dialCtx, nil)
 		cancel()
 		if err == nil {
+			return
+		}
+		if errors.Is(err, ErrServerPinMismatch) || strings.Contains(err.Error(), "(revoked)") {
 			return
 		}
 		delay *= 2
@@ -321,15 +330,18 @@ func (c *ServerConn) callRaw(ctx context.Context, method string, params any, out
 	c.pending[reqID] = respCh
 	c.mu.Unlock()
 
-	select {
-	case writeCh <- raw:
-	case <-ctx.Done():
-		c.removePending(reqID)
-		return ctx.Err()
-	}
-
 	callCtx, cancel := context.WithTimeout(ctx, c.rpcTimeout)
 	defer cancel()
+
+	select {
+	case writeCh <- raw:
+	case <-callCtx.Done():
+		c.removePending(reqID)
+		return callCtx.Err()
+	case <-c.ctx.Done():
+		c.removePending(reqID)
+		return ErrNotConnected
+	}
 
 	select {
 	case resp, ok := <-respCh:
@@ -371,6 +383,12 @@ func (c *ServerConn) Policy() (protocol.ServerPolicyPayload, bool) {
 		return protocol.ServerPolicyPayload{}, false
 	}
 	return *c.policy, true
+}
+
+func (c *ServerConn) HostServer() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hostServer
 }
 
 func (c *ServerConn) Close() {

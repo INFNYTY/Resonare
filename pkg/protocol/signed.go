@@ -53,6 +53,7 @@ func DecodeSigned[T any](obj *SignedObject, expectedKind string) (T, error) {
 
 type CosignedObject struct {
 	Inner           *SignedObject `cbor:"inner"`
+	InnerRaw        []byte        `cbor:"iraw,omitempty"`
 	ServerSigner    []byte        `cbor:"ss"`
 	ServerSignature []byte        `cbor:"ssig"`
 }
@@ -68,6 +69,7 @@ func CosignObject(inner *SignedObject, attestationKind string, serverPriv ed2551
 	serverPub := serverPriv.Public().(ed25519.PublicKey)
 	return &CosignedObject{
 		Inner:           inner,
+		InnerRaw:        innerBytes,
 		ServerSigner:    append([]byte(nil), serverPub...),
 		ServerSignature: crypto.SignObject(serverPriv, attestationKind, innerBytes),
 	}, nil
@@ -77,15 +79,33 @@ func VerifyCosigned(obj *CosignedObject, attestationKind string, expectedServerP
 	if obj == nil || obj.Inner == nil {
 		return ErrInvalidSignature
 	}
+	if len(obj.ServerSigner) != ed25519.PublicKeySize {
+		return ErrInvalidSignature
+	}
 	if err := VerifySigned(obj.Inner); err != nil {
 		return err
 	}
 	if len(expectedServerPub) > 0 && !ed25519.PublicKey(obj.ServerSigner).Equal(expectedServerPub) {
 		return ErrInvalidSignature
 	}
-	innerBytes, err := MarshalCBOR(obj.Inner)
-	if err != nil {
-		return err
+	innerBytes := obj.InnerRaw
+	if len(innerBytes) == 0 {
+		var err error
+		innerBytes, err = MarshalCBOR(obj.Inner)
+		if err != nil {
+			return err
+		}
+	} else {
+		var decoded SignedObject
+		if err := UnmarshalCBOR(innerBytes, &decoded); err != nil {
+			return ErrInvalidSignature
+		}
+		if decoded.Kind != obj.Inner.Kind ||
+			string(decoded.Signer) != string(obj.Inner.Signer) ||
+			string(decoded.Payload) != string(obj.Inner.Payload) ||
+			string(decoded.Signature) != string(obj.Inner.Signature) {
+			return ErrInvalidSignature
+		}
 	}
 	if !crypto.VerifyObject(ed25519.PublicKey(obj.ServerSigner), attestationKind, innerBytes, obj.ServerSignature) {
 		return ErrInvalidSignature

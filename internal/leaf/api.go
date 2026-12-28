@@ -1,12 +1,15 @@
 package leaf
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/INFNYTY/resonare/pkg/crypto"
 	"github.com/INFNYTY/resonare/pkg/protocol"
 	"github.com/coder/websocket"
 )
@@ -61,6 +64,9 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST "+PathAPIRoots, func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
 		var req struct {
 			Label string `json:"label"`
 		}
@@ -108,6 +114,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireRootAccess(w, r, req.RootPub) {
+			return
+		}
 		out, err := s.CreateLeaf(r.Context(), rootPub, req.Label, req.DisplayName)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -124,9 +133,15 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
+			return
+		}
 		leafPub, err := hex.DecodeString(req.LeafPub)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
 			return
 		}
 		if _, err := s.RegisterLeafOnServer(r.Context(), req.ServerID, leafPub); err != nil {
@@ -145,9 +160,15 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
+			return
+		}
 		leafPub, err := hex.DecodeString(req.LeafPub)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
 			return
 		}
 		if err := s.UpdateProfile(r.Context(), req.ServerID, leafPub, req.DisplayName); err != nil {
@@ -189,6 +210,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireRootAccess(w, r, req.RootPub) {
+			return
+		}
 		out, err := s.ConnectWithInvite(r.Context(), rootPub, req.InviteCode, req.WSURL)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -205,6 +229,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) {
+			return
+		}
 		if err := s.ConnectServer(r.Context(), req.ServerID, req.WSURL); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -219,15 +246,32 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) {
+			return
+		}
 		s.DisconnectServer(req.ServerID)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
 	mux.HandleFunc("GET "+PathAPIChannels, func(w http.ResponseWriter, r *http.Request) {
-		out, err := s.ListChannels(r.Context(), r.URL.Query().Get("serverId"))
+		srvID := r.URL.Query().Get("serverId")
+		if srvID != "" && !s.requireServerAccess(w, r, srvID) {
+			return
+		}
+		out, err := s.ListChannels(r.Context(), srvID)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		if u, ok := userFromContext(r.Context()); ok && u.Role != LocalRoleAdmin {
+			allowed := s.allowedServerSet(r.Context(), u)
+			filtered := make([]ChannelView, 0, len(out))
+			for _, ch := range out {
+				if allowed[ch.ServerID] {
+					filtered = append(filtered, ch)
+				}
+			}
+			out = filtered
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
@@ -241,6 +285,9 @@ func (s *Service) Handler() http.Handler {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
 			return
 		}
 		leafPub, err := hex.DecodeString(req.LeafPub)
@@ -272,6 +319,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) {
+			return
+		}
 		info, err := s.ResolveChannel(r.Context(), req.ServerID, req.Address)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -298,6 +348,9 @@ func (s *Service) Handler() http.Handler {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
 			return
 		}
 		leafPub, err := hex.DecodeString(req.LeafPub)
@@ -333,6 +386,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
+			return
+		}
 		chID, err := decodeHexID(req.ChannelID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -350,12 +406,16 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("GET "+PathAPIChannelsMembers, func(w http.ResponseWriter, r *http.Request) {
+		srvID := r.URL.Query().Get("serverId")
+		if !s.requireServerAccess(w, r, srvID) {
+			return
+		}
 		chID, err := decodeHexID(r.URL.Query().Get("channelId"))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, s.ListChannelMembers(r.URL.Query().Get("serverId"), chID))
+		writeJSON(w, http.StatusOK, s.ListChannelMembers(srvID, chID))
 	})
 	mux.HandleFunc("POST "+PathAPIChannelsRole, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -382,6 +442,9 @@ func (s *Service) Handler() http.Handler {
 		target, err := hex.DecodeString(req.TargetLeaf)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ActorLeaf) {
 			return
 		}
 		if err := s.SetChannelRole(r.Context(), req.ServerID, chID, actor, target, req.Role); err != nil {
@@ -416,6 +479,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ActorLeaf) {
+			return
+		}
 		if err := s.BanLeaf(r.Context(), req.ServerID, chID, actor, target); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -424,12 +490,16 @@ func (s *Service) Handler() http.Handler {
 	})
 
 	mux.HandleFunc("GET "+PathAPIChannelsMsgs, func(w http.ResponseWriter, r *http.Request) {
+		srvID := r.URL.Query().Get("serverId")
+		if !s.requireServerAccess(w, r, srvID) {
+			return
+		}
 		chID, err := decodeHexID(r.URL.Query().Get("channelId"))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		out, err := s.ListMessages(r.Context(), r.URL.Query().Get("serverId"), chID)
+		out, err := s.ListMessages(r.Context(), srvID, chID)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -491,6 +561,9 @@ func (s *Service) Handler() http.Handler {
 				atts = append(atts, aid)
 			}
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.SenderLeaf) {
+			return
+		}
 		out, err := s.SendMessageWithOptions(r.Context(), SendMessageOptions{
 			ServerID:      req.ServerID,
 			ChannelID:     chID,
@@ -519,6 +592,9 @@ func (s *Service) Handler() http.Handler {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.SenderLeaf) {
 			return
 		}
 		chID, err := decodeHexID(req.ChannelID)
@@ -553,6 +629,9 @@ func (s *Service) Handler() http.Handler {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) {
 			return
 		}
 		chID, err := decodeHexID(req.ChannelID)
@@ -601,6 +680,9 @@ func (s *Service) Handler() http.Handler {
 		if req.TTLMinutes > 0 {
 			ttl = time.Duration(req.TTLMinutes) * time.Minute
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ProviderLeaf) {
+			return
+		}
 		offerObj, offerID, err := s.IssueSyncOffer(r.Context(), req.ServerID, chID, prov, target, ttl)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -637,6 +719,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ReceiverLeaf) {
+			return
+		}
 		inserted, err := s.AcceptSyncOffer(r.Context(), req.ServerID, recv, &offerObj)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -663,9 +748,15 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
+			return
+		}
 		leafPub, err := hex.DecodeString(req.LeafPub)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.LeafPub) {
 			return
 		}
 		card, err := s.ExportContactCardForServer(r.Context(), req.ServerID, leafPub, req.Note)
@@ -682,6 +773,9 @@ func (s *Service) Handler() http.Handler {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) {
 			return
 		}
 		srvRow, err := s.store.getServer(r.Context(), req.ServerID)
@@ -746,6 +840,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) {
+			return
+		}
 		if req.Blocked {
 			err = s.BlockRootByLeaf(r.Context(), req.ServerID, pub)
 		} else {
@@ -763,6 +860,16 @@ func (s *Service) Handler() http.Handler {
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		if u, ok := userFromContext(r.Context()); ok && u.Role != LocalRoleAdmin {
+			allowed := s.allowedServerSet(r.Context(), u)
+			filtered := make([]DMView, 0, len(out))
+			for _, item := range out {
+				if allowed[item.ServerID] {
+					filtered = append(filtered, item)
+				}
+			}
+			out = filtered
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
@@ -794,6 +901,9 @@ func (s *Service) Handler() http.Handler {
 				writeErr(w, http.StatusBadRequest, err)
 				return
 			}
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.InitiatorLeaf) {
+			return
 		}
 		res, err := s.RequestDM(r.Context(), req.ServerID, initPub, targetPub, targetAgree)
 		if err != nil {
@@ -841,6 +951,9 @@ func (s *Service) Handler() http.Handler {
 				return
 			}
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ReceiverLeaf) {
+			return
+		}
 		if err := s.AcceptDM(r.Context(), req.ServerID, chID, recvPub, peerPub, peerAgree); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -866,6 +979,9 @@ func (s *Service) Handler() http.Handler {
 		recvPub, err := hex.DecodeString(req.ReceiverLeaf)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ReceiverLeaf) {
 			return
 		}
 		if err := s.RejectDM(r.Context(), req.ServerID, chID, recvPub, req.Silent); err != nil {
@@ -894,6 +1010,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ActorLeaf) {
+			return
+		}
 		if err := s.DestroyDM(r.Context(), req.ServerID, chID, actorPub); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -902,14 +1021,19 @@ func (s *Service) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST "+PathAPIDMSend, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ServerID                  string `json:"serverId"`
-			ChannelID                 string `json:"channelId"`
-			SenderLeaf                string `json:"senderLeaf"`
-			Text                      string `json:"text"`
-			AllowPlaintextIfForbidden bool   `json:"allowPlaintextIfForbidden"`
+			ServerID                  string            `json:"serverId"`
+			ChannelID                 string            `json:"channelId"`
+			SenderLeaf                string            `json:"senderLeaf"`
+			Text                      string            `json:"text"`
+			ReplyTo                   string            `json:"replyTo"`
+			Attachments               []DMAttachmentRef `json:"attachments"`
+			AllowPlaintextIfForbidden bool              `json:"allowPlaintextIfForbidden"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.SenderLeaf) {
 			return
 		}
 		chID, err := decodeHexID(req.ChannelID)
@@ -922,7 +1046,15 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		out, err := s.SendDMMessage(r.Context(), req.ServerID, chID, sender, req.Text, req.AllowPlaintextIfForbidden)
+		var replyTo []byte
+		if req.ReplyTo != "" {
+			replyTo, err = hex.DecodeString(req.ReplyTo)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		out, err := s.SendDMMessageWithOptions(r.Context(), req.ServerID, chID, sender, req.Text, replyTo, req.Attachments, req.AllowPlaintextIfForbidden)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -937,6 +1069,9 @@ func (s *Service) Handler() http.Handler {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) {
 			return
 		}
 		if err := s.SetPresence(r.Context(), req.ServerID, req.Mode, nil); err != nil {
@@ -963,6 +1098,9 @@ func (s *Service) Handler() http.Handler {
 		target, err := hex.DecodeString(req.TargetLeaf)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) {
 			return
 		}
 		state, err := s.QueryPresence(r.Context(), req.ServerID, chID, target)
@@ -999,6 +1137,9 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.SenderLeaf) {
+			return
+		}
 		if err := s.RetractMessage(r.Context(), req.ServerID, chID, msgID, sender); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -1027,6 +1168,9 @@ func (s *Service) Handler() http.Handler {
 		uploader, err := hex.DecodeString(req.UploaderLeaf)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.UploaderLeaf) {
 			return
 		}
 		raw, err := base64.StdEncoding.DecodeString(req.DataBase64)
@@ -1076,7 +1220,31 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		serverID := r.URL.Query().Get("serverId")
-		if fkHex := r.URL.Query().Get("fileKey"); fkHex != "" {
+		viewerHex := r.URL.Query().Get("viewerLeaf")
+		if !s.requireServerAccess(w, r, serverID) || !s.requireLeafAccess(w, r, viewerHex) {
+			return
+		}
+		fkHex := strings.TrimSpace(r.Header.Get(HeaderFileKey))
+		if fkHex == "" {
+			fkHex = r.URL.Query().Get("fileKey")
+		}
+		if fkHex == "" {
+			if sealedFK, ct, kErr := s.store.getDMMediaKey(r.Context(), serverID, chID, objID); kErr == nil && len(sealedFK) > 0 {
+				if fk, oErr := s.vault.Open(sealedFK, []byte(VaultDMKeyAAD)); oErr == nil {
+					data, decErr := s.DownloadEncryptedMedia(r.Context(), serverID, chID, objID, viewer, fk)
+					crypto.Zeroize(fk)
+					if decErr != nil {
+						writeErr(w, http.StatusBadRequest, decErr)
+						return
+					}
+					writeSafeBlobHeaders(w, ct)
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(data)
+					return
+				}
+			}
+		}
+		if fkHex != "" {
 			fk, err := hex.DecodeString(fkHex)
 			if err != nil {
 				writeErr(w, http.StatusBadRequest, err)
@@ -1087,8 +1255,7 @@ func (s *Service) Handler() http.Handler {
 				writeErr(w, http.StatusBadRequest, err)
 				return
 			}
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Content-Type", "application/octet-stream")
+			writeSafeBlobHeaders(w, "application/octet-stream")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(data)
 			return
@@ -1098,10 +1265,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if res.ContentType != "" {
-			w.Header().Set("Content-Type", res.ContentType)
-		}
+		writeSafeBlobHeaders(w, res.ContentType)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(res.Data)
 	})
@@ -1183,6 +1347,9 @@ func (s *Service) Handler() http.Handler {
 				return
 			}
 		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.SenderLeaf) {
+			return
+		}
 		msg, err := s.SendStickerMessage(r.Context(), req.ServerID, chID, sender, target, req.SHA256)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -1204,6 +1371,11 @@ func (s *Service) Handler() http.Handler {
 		if v := r.URL.Query().Get("viewerLeaf"); v != "" {
 			viewer, _ = hex.DecodeString(v)
 		}
+		if serverID != "" {
+			if !s.requireServerAccess(w, r, serverID) {
+				return
+			}
+		}
 		data, ct, hit, err := s.GetStickerBlob(r.Context(), shaHex, serverID, chID, objID, viewer)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, err)
@@ -1215,8 +1387,7 @@ func (s *Service) Handler() http.Handler {
 			w.Header().Set("X-Sticker-Cache", "miss")
 		}
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Type", ct)
+		writeSafeBlobHeaders(w, ct)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 	})
@@ -1286,6 +1457,15 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if req.RootPub == "" {
+			if !s.requireAdminUser(w, r) {
+				return
+			}
+		} else {
+			if !s.requireRootAccess(w, r, req.RootPub) {
+				return
+			}
+		}
 		var filter []byte
 		if req.RootPub != "" {
 			var err error
@@ -1306,6 +1486,9 @@ func (s *Service) Handler() http.Handler {
 		_, _ = w.Write(raw)
 	})
 	mux.HandleFunc("POST "+PathAPIImportBackup, func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
 		var req struct {
 			Passphrase string `json:"passphrase"`
 			DataBase64 string `json:"dataBase64"`
@@ -1333,6 +1516,9 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		serverID := r.URL.Query().Get("serverId")
+		if !s.requireServerAccess(w, r, serverID) {
+			return
+		}
 		format := r.URL.Query().Get("format")
 		if format == "md" || format == "markdown" {
 			md, err := s.ExportChannelArchiveMarkdown(r.Context(), serverID, chID)
@@ -1412,6 +1598,9 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("GET "+PathAPIAuthUsers, func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
 		out, err := s.ListLocalUsers(r.Context())
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -1453,6 +1642,9 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST "+PathAPILANPairStart, func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
 		sess, err := s.StartLANPairing(r.Context())
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -1461,6 +1653,9 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, sess)
 	})
 	mux.HandleFunc("POST "+PathAPILANPairComplete, func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
 		var req struct {
 			PeerAddr    string `json:"peerAddr"`
 			Code        string `json:"code"`
@@ -1481,6 +1676,9 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, peer)
 	})
 	mux.HandleFunc("POST "+PathAPILANSync, func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
 		var req struct {
 			PeerID string `json:"peerId"`
 		}
@@ -1522,7 +1720,7 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, res)
 	})
 
-	return s.authMiddleware(mux)
+	return bodyLimitMiddleware(s.authMiddleware(mux))
 }
 
 func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
@@ -1532,6 +1730,7 @@ func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = ws.CloseNow() }()
 
+	user, hasUser := userFromContext(r.Context())
 	subID, evCh := s.bus.Subscribe()
 	defer s.bus.Unsubscribe(subID)
 
@@ -1555,7 +1754,9 @@ func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
 				msg["type"] = "pong"
 				msg["serverTimeMs"] = time.Now().UnixMilli()
 				if out, err := json.Marshal(msg); err == nil {
-					_ = ws.Write(ctx, websocket.MessageText, out)
+					wCtx, cancel := context.WithTimeout(ctx, DefaultWriteTimeout)
+					_ = ws.Write(wCtx, websocket.MessageText, out)
+					cancel()
 				}
 			}
 		}
@@ -1565,17 +1766,25 @@ func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return
 		case <-done:
 			return
 		case ev, ok := <-evCh:
 			if !ok {
 				return
 			}
+			if !s.eventAllowedForUser(ctx, ev, user, hasUser) {
+				continue
+			}
 			out, err := json.Marshal(ev)
 			if err != nil {
 				continue
 			}
-			if err := ws.Write(ctx, websocket.MessageText, out); err != nil {
+			wCtx, cancel := context.WithTimeout(ctx, DefaultWriteTimeout)
+			err = ws.Write(wCtx, websocket.MessageText, out)
+			cancel()
+			if err != nil {
 				return
 			}
 		}

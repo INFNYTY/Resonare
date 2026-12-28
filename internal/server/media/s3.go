@@ -51,17 +51,17 @@ func NewS3Store(cfg S3Config) *S3Store {
 }
 
 func (s *S3Store) objectURL(key string) (string, error) {
-	if key == "" || strings.Contains(key, "..") || strings.ContainsAny(key, `\`) {
+	if key == "" || strings.Contains(key, "..") || strings.ContainsAny(key, `/\`) {
 		return "", ErrInvalidKey
 	}
-	return s.cfg.Endpoint + "/" + url.PathEscape(s.cfg.Bucket) + "/" + url.PathEscape(key), nil
+	return s.cfg.Endpoint + "/" + rfc3986Escape(s.cfg.Bucket) + "/" + rfc3986Escape(key), nil
 }
 
 func (s *S3Store) publicObjectURL(key string) (string, error) {
-	if key == "" || strings.Contains(key, "..") || strings.ContainsAny(key, `\`) {
+	if key == "" || strings.Contains(key, "..") || strings.ContainsAny(key, `/\`) {
 		return "", ErrInvalidKey
 	}
-	return s.cfg.PublicEndpoint + "/" + url.PathEscape(s.cfg.Bucket) + "/" + url.PathEscape(key), nil
+	return s.cfg.PublicEndpoint + "/" + rfc3986Escape(s.cfg.Bucket) + "/" + rfc3986Escape(key), nil
 }
 
 func rfc3986Escape(s string) string {
@@ -77,7 +77,19 @@ func rfc3986Escape(s string) string {
 	return b.String()
 }
 
-func (s *S3Store) presign(method, key string, ttl time.Duration) (string, error) {
+func canonicalHost(u *url.URL) string {
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" || (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		if strings.Contains(host, ":") {
+			return "[" + host + "]"
+		}
+		return host
+	}
+	return u.Host
+}
+
+func (s *S3Store) presign(method, key string, ttl time.Duration, extraSigned map[string]string) (string, error) {
 	if ttl <= 0 {
 		ttl = DefaultPresignGetTTL
 	}
@@ -99,12 +111,35 @@ func (s *S3Store) presign(method, key string, ttl time.Duration) (string, error)
 		expiresSec = "1"
 	}
 
+	hdrMap := map[string]string{
+		"host": canonicalHost(u),
+	}
+	for k, v := range extraSigned {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk != "" && v != "" {
+			hdrMap[lk] = strings.TrimSpace(v)
+		}
+	}
+	hdrKeys := make([]string, 0, len(hdrMap))
+	for k := range hdrMap {
+		hdrKeys = append(hdrKeys, k)
+	}
+	sort.Strings(hdrKeys)
+	signedHeaders := strings.Join(hdrKeys, ";")
+	var canonicalHeaders strings.Builder
+	for _, k := range hdrKeys {
+		canonicalHeaders.WriteString(k)
+		canonicalHeaders.WriteByte(':')
+		canonicalHeaders.WriteString(hdrMap[k])
+		canonicalHeaders.WriteByte('\n')
+	}
+
 	params := map[string]string{
 		"X-Amz-Algorithm":     "AWS4-HMAC-SHA256",
 		"X-Amz-Credential":    credential,
 		"X-Amz-Date":          amzDate,
 		"X-Amz-Expires":       expiresSec,
-		"X-Amz-SignedHeaders": "host",
+		"X-Amz-SignedHeaders": signedHeaders,
 	}
 	keys := make([]string, 0, len(params))
 	for k := range params {
@@ -117,13 +152,12 @@ func (s *S3Store) presign(method, key string, ttl time.Duration) (string, error)
 	}
 	canonicalQuery := strings.Join(parts, "&")
 
-	canonicalHeaders := fmt.Sprintf("host:%s\n", u.Host)
 	canonicalRequest := strings.Join([]string{
 		method,
 		u.EscapedPath(),
 		canonicalQuery,
-		canonicalHeaders,
-		"host",
+		canonicalHeaders.String(),
+		signedHeaders,
 		"UNSIGNED-PAYLOAD",
 	}, "\n")
 
@@ -148,15 +182,37 @@ func (s *S3Store) PresignPut(key string, ttl time.Duration) (string, map[string]
 	if ttl <= 0 {
 		ttl = DefaultPresignPutTTL
 	}
-	u, err := s.presign(http.MethodPut, key, ttl)
+	u, err := s.presign(http.MethodPut, key, ttl, nil)
 	if err != nil {
 		return "", nil, err
 	}
 	return u, map[string]string{}, nil
 }
 
+func (s *S3Store) PresignPutWithMeta(key string, ttl time.Duration, contentLength int64, contentType string) (string, map[string]string, error) {
+	if ttl <= 0 {
+		ttl = DefaultPresignPutTTL
+	}
+	extra := map[string]string{}
+	outHdrs := map[string]string{}
+	if contentLength > 0 {
+		cl := strconv.FormatInt(contentLength, 10)
+		extra["content-length"] = cl
+		outHdrs["Content-Length"] = cl
+	}
+	if contentType != "" {
+		extra["content-type"] = contentType
+		outHdrs["Content-Type"] = contentType
+	}
+	u, err := s.presign(http.MethodPut, key, ttl, extra)
+	if err != nil {
+		return "", nil, err
+	}
+	return u, outHdrs, nil
+}
+
 func (s *S3Store) PresignGet(key string, ttl time.Duration) (string, error) {
-	return s.presign(http.MethodGet, key, ttl)
+	return s.presign(http.MethodGet, key, ttl, nil)
 }
 
 func hmacSHA256(key, data []byte) []byte {
@@ -175,7 +231,7 @@ func (s *S3Store) sign(req *http.Request, payloadHash string) {
 
 	canonicalHeaders := fmt.Sprintf(
 		"host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n",
-		req.URL.Host, payloadHash, amzDate,
+		canonicalHost(req.URL), payloadHash, amzDate,
 	)
 	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
 	canonicalRequest := strings.Join([]string{
@@ -261,7 +317,14 @@ func (s *S3Store) Get(ctx context.Context, key string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("s3 get failed: status %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, MaxMediaBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxMediaBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxMediaBytes {
+		return nil, ErrTooLarge
+	}
+	return data, nil
 }
 
 func (s *S3Store) Delete(ctx context.Context, key string) error {

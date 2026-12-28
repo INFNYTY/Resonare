@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/INFNYTY/resonare/internal/server/hooks"
@@ -29,12 +30,13 @@ type sessionState struct {
 	challengeNonce []byte
 	challengeExpMs int64
 	challengeUsed  bool
-	authenticated  bool
+	authenticated  atomic.Bool
 	registered     bool
 	botDeclared    bool
 	rootPub        []byte
 	httpOrigin     string
-	conn           *clientConn
+	connPtr        atomic.Pointer[clientConn]
+	connReadyCh    chan struct{}
 }
 
 func (st *sessionState) close() {
@@ -108,16 +110,24 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		origin = scheme + "://" + r.Host
 	}
 	st := &sessionState{
-		srv:        s,
-		ws:         ws,
-		ctx:        ctx,
-		cancel:     cancel,
-		writeCh:    make(chan []byte, s.cfg.SendQueueSize),
-		httpOrigin: strings.TrimRight(origin, "/"),
+		srv:         s,
+		ws:          ws,
+		ctx:         ctx,
+		cancel:      cancel,
+		writeCh:     make(chan []byte, s.cfg.SendQueueSize),
+		httpOrigin:  strings.TrimRight(origin, "/"),
+		connReadyCh: make(chan struct{}, 1),
 	}
 	defer func() {
-		if st.conn != nil {
-			stillOnline, rootPub := s.hub.Unregister(st.conn)
+		if c := st.connPtr.Load(); c != nil {
+			for _, item := range s.bridge.DisconnectConn(c.id) {
+				if raw, err := encodeEventFrame(protocol.EventSyncBridgeClosed, protocol.SyncBridgeClosedEvent{
+					OfferID: item.OfferID,
+				}); err == nil {
+					s.hub.SendToConn(item.PeerConn, raw)
+				}
+			}
+			stillOnline, rootPub := s.hub.Unregister(c)
 			if !stillOnline && len(rootPub) > 0 {
 				s.presence.Remove(rootPub)
 			}
@@ -132,7 +142,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	idleTimer := time.AfterFunc(s.cfg.IdleUnauthTimeout, func() {
-		if !st.authenticated {
+		if !st.authenticated.Load() {
 			st.close()
 		}
 	})
@@ -156,9 +166,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			st.sendErr(0, protocol.ErrCodeMalformed, "expected request frame")
 			continue
 		}
-		wasAuthed := st.authenticated
+		wasAuthed := st.authenticated.Load()
 		st.handleRequest(frame.Request)
-		if !wasAuthed && st.authenticated {
+		if !wasAuthed && st.authenticated.Load() {
 			idleTimer.Stop()
 		}
 	}
@@ -169,7 +179,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 func (st *sessionState) writerLoop() {
 	for {
-		if st.conn != nil {
+		c := st.connPtr.Load()
+		if c != nil {
 			select {
 			case <-st.ctx.Done():
 				return
@@ -177,7 +188,10 @@ func (st *sessionState) writerLoop() {
 				if !st.writeBinary(raw) {
 					return
 				}
-			case raw := <-st.conn.sendCh:
+			case raw := <-c.sendCh:
+				if len(raw) == 0 {
+					continue
+				}
 				if !st.writeBinary(raw) {
 					return
 				}
@@ -186,6 +200,7 @@ func (st *sessionState) writerLoop() {
 			select {
 			case <-st.ctx.Done():
 				return
+			case <-st.connReadyCh:
 			case raw := <-st.writeCh:
 				if !st.writeBinary(raw) {
 					return
@@ -278,6 +293,10 @@ func (st *sessionState) handleRequest(req *protocol.RPCRequest) {
 }
 
 func (st *sessionState) handleHello(req *protocol.RPCRequest) {
+	if st.authenticated.Load() {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "already authenticated")
+		return
+	}
 	var params protocol.HelloParams
 	if len(req.Params) > 0 {
 		if err := protocol.UnmarshalCBOR(req.Params, &params); err != nil {
@@ -317,12 +336,17 @@ func (st *sessionState) handleHello(req *protocol.RPCRequest) {
 	st.sendOK(req.ReqID, protocol.HelloResult{
 		ProtocolVersion: protocol.ProtocolVersion,
 		ServerPub:       st.srv.ServerPub(),
+		HostServer:      st.srv.cfg.HostServer,
 		Challenge:       challengeObj,
 		Policy:          policyObj,
 	})
 }
 
 func (st *sessionState) handleAuth(req *protocol.RPCRequest) {
+	if st.authenticated.Load() {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "already authenticated")
+		return
+	}
 	if st.challengeNonce == nil || st.challengeUsed {
 		st.sendErr(req.ReqID, protocol.ErrCodeUnauthorized, "challenge missing or already used")
 		return
@@ -361,7 +385,7 @@ func (st *sessionState) handleAuth(req *protocol.RPCRequest) {
 		return
 	}
 
-	st.authenticated = true
+	st.authenticated.Store(true)
 	st.registered = err == nil
 	st.botDeclared = payload.IsBot
 	st.rootPub = append([]byte(nil), payload.RootPub...)
@@ -375,14 +399,26 @@ func (st *sessionState) handleAuth(req *protocol.RPCRequest) {
 }
 
 func (st *sessionState) attachHub() {
-	if st.conn != nil {
+	if st.connPtr.Load() != nil {
 		return
 	}
-	st.conn = st.srv.hub.Register(st.rootPub, st.srv.cfg.SendQueueSize, st.close)
+	c := st.srv.hub.Register(st.rootPub, st.srv.cfg.SendQueueSize, st.close)
+	st.connPtr.Store(c)
+	select {
+	case st.connReadyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (st *sessionState) connID() uint64 {
+	if c := st.connPtr.Load(); c != nil {
+		return c.id
+	}
+	return 0
 }
 
 func (st *sessionState) requireAuth(reqID uint64) bool {
-	if !st.authenticated {
+	if !st.authenticated.Load() {
 		st.sendErr(reqID, protocol.ErrCodeUnauthorized, "authentication required")
 		return false
 	}
@@ -446,7 +482,7 @@ func (st *sessionState) handleLeafRegister(req *protocol.RPCRequest) {
 		return
 	}
 	if payload.FormatVersion != protocol.ProtocolVersion ||
-		!bytes.Equal(payload.RootPub, st.rootPub) ||
+		len(payload.LeafPub) != ed25519.PublicKeySize ||
 		!bytes.Equal(payload.LeafPub, params.Identity.Signer) ||
 		!bytes.Equal(payload.ServerPub, st.srv.pub) ||
 		len(payload.AgreementPub) != crypto.X25519KeySize {
@@ -454,15 +490,33 @@ func (st *sessionState) handleLeafRegister(req *protocol.RPCRequest) {
 		return
 	}
 	existing, getErr := st.srv.cfg.Store.GetLeaf(st.ctx, payload.LeafPub)
-	if getErr == nil && bytes.Equal(existing.RootPub, st.rootPub) {
+	if getErr == nil {
+		if !bytes.Equal(existing.RootPub, st.rootPub) {
+			st.sendErr(req.ReqID, protocol.ErrCodeConflict, "leaf already registered")
+			return
+		}
+		if existing.Status != store.StatusActive {
+			st.sendErr(req.ReqID, protocol.ErrCodeRevoked, "leaf identity retired")
+			return
+		}
 		var prev protocol.CosignedObject
 		if protocol.UnmarshalCBOR(existing.CosignedBytes, &prev) == nil {
 			st.sendOK(req.ReqID, &prev)
 			return
 		}
 	}
-	if pol, polErr := st.srv.cfg.Store.GetPolicy(st.ctx); polErr == nil && pol.MaxLeavesPerRoot > 0 {
-		if count, cErr := st.srv.cfg.Store.CountActiveLeavesByRoot(st.ctx, st.rootPub); cErr == nil && count >= pol.MaxLeavesPerRoot {
+	pol, polErr := st.srv.cfg.Store.GetPolicy(st.ctx)
+	if polErr != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, polErr.Error())
+		return
+	}
+	if pol.MaxLeavesPerRoot > 0 {
+		count, cErr := st.srv.cfg.Store.CountActiveLeavesByRoot(st.ctx, st.rootPub)
+		if cErr != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, cErr.Error())
+			return
+		}
+		if count >= pol.MaxLeavesPerRoot {
 			st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "callsign limit reached for license")
 			return
 		}
@@ -602,29 +656,38 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		return
 	}
 	nowMs := st.srv.cfg.Clock().UnixMilli()
-	if pol, polErr := st.srv.cfg.Store.GetPolicy(st.ctx); polErr == nil {
-		if params.Kind == protocol.ChannelKindPublic && !pol.AllowPublicCreate {
-			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "public channel creation disabled by relay policy")
+	pol, polErr := st.srv.cfg.Store.GetPolicy(st.ctx)
+	if polErr != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, polErr.Error())
+		return
+	}
+	if params.Kind == protocol.ChannelKindPublic && !pol.AllowPublicCreate {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "public channel creation disabled by relay policy")
+		return
+	}
+	if params.Kind == protocol.ChannelKindPrivate && !pol.AllowPrivateCreate {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "private channel creation disabled by relay policy")
+		return
+	}
+	if params.Kind == protocol.ChannelKindPersonal && pol.MaxPersonalPerLeaf > 0 {
+		n, err := st.srv.cfg.Store.CountOwnedPersonalByLeaf(st.ctx, params.CreatorLeaf)
+		if err != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
 			return
 		}
-		if params.Kind == protocol.ChannelKindPrivate && !pol.AllowPrivateCreate {
-			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "private channel creation disabled by relay policy")
+		if n >= pol.MaxPersonalPerLeaf {
+			st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "personal broadcast limit reached for callsign")
 			return
 		}
-		if params.Kind == protocol.ChannelKindPersonal && pol.MaxPersonalPerLeaf > 0 {
-			if n, err := st.srv.cfg.Store.CountOwnedPersonalByLeaf(st.ctx, params.CreatorLeaf); err == nil && n >= pol.MaxPersonalPerLeaf {
-				st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "personal broadcast limit reached for callsign")
-				return
-			}
+	}
+	if (params.Kind == protocol.ChannelKindPublic || params.Kind == protocol.ChannelKindPrivate) && pol.MaxChannelsPerRoot > 0 {
+		n, err := st.srv.cfg.Store.CountOwnedChannelsByRoot(st.ctx, st.rootPub)
+		if err != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+			return
 		}
-		if (params.Kind == protocol.ChannelKindPublic || params.Kind == protocol.ChannelKindPrivate) && pol.MaxChannelsPerRoot > 0 {
-			if n, err := st.srv.cfg.Store.CountOwnedChannelsByRoot(st.ctx, st.rootPub); err == nil && n >= pol.MaxChannelsPerRoot {
-				st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "channel quota reached for license")
-				return
-			}
-		}
-		if pol.MaxChannelCreatePerHour > 0 && !st.srv.allowChannelCreate(st.rootPub, pol.MaxChannelCreatePerHour, nowMs) {
-			st.sendErr(req.ReqID, protocol.ErrCodeRateLimited, "channel creation rate limit exceeded")
+		if n >= pol.MaxChannelsPerRoot {
+			st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "channel quota reached for license")
 			return
 		}
 	}
@@ -645,6 +708,10 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 	addr, err := protocol.ParseChannelAddress(protocol.PublicChannelPrefix + rawSlug)
 	if err != nil {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid channel slug")
+		return
+	}
+	if pol.MaxChannelCreatePerHour > 0 && !st.srv.allowChannelCreate(st.rootPub, pol.MaxChannelCreatePerHour, nowMs) {
+		st.sendErr(req.ReqID, protocol.ErrCodeRateLimited, "channel creation rate limit exceeded")
 		return
 	}
 	title := strings.TrimSpace(params.Title)
@@ -685,6 +752,9 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		State:     store.MemberStateActive,
 	}
 	if err := st.srv.cfg.Store.CreateChannel(st.ctx, rec, owner); err != nil {
+		if pol.MaxChannelCreatePerHour > 0 {
+			st.srv.chRate.Refund(st.rootPub)
+		}
 		if errors.Is(err, store.ErrConflict) {
 			st.sendErr(req.ReqID, protocol.ErrCodeConflict, "channel slug already exists")
 			return
@@ -730,6 +800,10 @@ func (st *sessionState) handleChannelResolve(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
 		return
 	}
+	if ch.Kind == protocol.ChannelKindDM {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "channel not found")
+		return
+	}
 	if ch.Kind == protocol.ChannelKindPrivate {
 		h := crypto.HashToken([]byte(addr.Token))
 		if !addr.Private || subtle.ConstantTimeCompare(h[:], ch.JoinTokenHash) != 1 {
@@ -766,6 +840,10 @@ func (st *sessionState) handleChannelJoin(req *protocol.RPCRequest) {
 	}
 	if err != nil {
 		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	if ch.Kind == protocol.ChannelKindDM {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "cannot join dm channel")
 		return
 	}
 	if ch.Kind == protocol.ChannelKindPrivate {
@@ -809,11 +887,14 @@ func (st *sessionState) handleChannelLeave(req *protocol.RPCRequest) {
 		return
 	}
 	if err := st.srv.cfg.Store.LeaveChannel(st.ctx, params.ChannelID, params.LeafPub); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
 			st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "not a member")
-			return
+		case errors.Is(err, store.ErrCannotLeaveAsOwner), errors.Is(err, store.ErrForbidden):
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, err.Error())
+		default:
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
 		}
-		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
 		return
 	}
 	st.sendOK(req.ReqID, map[string]bool{"ok": true})
@@ -832,9 +913,25 @@ func (st *sessionState) handleMessageSend(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid message signature")
 		return
 	}
+	if !isAllowedMessageKind(params.Object.Kind) {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "disallowed message kind")
+		return
+	}
+	payloadChID, ok := extractPayloadChannelID(params.Object)
+	if !ok || payloadChID != params.ChannelID {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "message channel mismatch")
+		return
+	}
 	senderLeaf := params.Object.Signer
 	if !st.requireOwnedActiveLeaf(req.ReqID, senderLeaf) {
 		return
+	}
+	if len(params.TargetLeaf) > 0 {
+		tMem, tErr := st.srv.cfg.Store.GetMember(st.ctx, params.ChannelID, params.TargetLeaf)
+		if tErr != nil || tMem.State != store.MemberStateActive {
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "target leaf is not an active member")
+			return
+		}
 	}
 	mem, err := st.srv.cfg.Store.GetMember(st.ctx, params.ChannelID, senderLeaf)
 	if errors.Is(err, store.ErrNotFound) || mem.State != store.MemberStateActive {
@@ -887,12 +984,17 @@ func (st *sessionState) handleMessageSend(req *protocol.RPCRequest) {
 	}
 
 	nowMs := st.srv.cfg.Clock().UnixMilli()
-	expiresAtMs := nowMs + st.srv.cfg.BufferRetention.Milliseconds()
+	pol, _ := st.srv.currentPolicy(st.ctx)
+	expiresAtMs := nowMs + st.srv.effectiveBufferRetention(pol).Milliseconds()
 	msgID := extractMessageID(params.Object)
 	deltaRec, err := st.srv.cfg.Store.AppendDelta(st.ctx, params.ChannelID, params.TargetLeaf, msgID, senderLeaf, nowMs, expiresAtMs, func(seq uint64) ([]byte, error) {
 		return st.srv.sealDelta(params.ChannelID, seq, params.Object)
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			st.sendErr(req.ReqID, protocol.ErrCodeConflict, "duplicate message id")
+			return
+		}
 		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
 		return
 	}
@@ -936,10 +1038,7 @@ func (st *sessionState) handleMessageSend(req *protocol.RPCRequest) {
 				}
 			}
 		}
-		excludeID := uint64(0)
-		if st.conn != nil {
-			excludeID = st.conn.id
-		}
+		excludeID := st.connID()
 		st.srv.hub.FanoutRoots(roots, excludeID, rawDelta)
 	}
 
@@ -957,6 +1056,7 @@ func (st *sessionState) handleChannelSync(req *protocol.RPCRequest) {
 		ChannelID [16]byte `cbor:"ch"`
 		LeafPub   []byte   `cbor:"leaf"`
 		SinceSeq  uint64   `cbor:"since"`
+		Limit     int      `cbor:"limit,omitempty"`
 	}
 	if err := protocol.UnmarshalCBOR(req.Params, &params); err != nil {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
@@ -976,7 +1076,14 @@ func (st *sessionState) handleChannelSync(req *protocol.RPCRequest) {
 			return
 		}
 	}
-	atSeq, members, deltas, err := st.srv.cfg.Store.ReadSyncSnapshot(st.ctx, params.ChannelID, params.LeafPub, params.SinceSeq)
+	limit := params.Limit
+	if limit <= 0 {
+		limit = DefaultSyncLimit
+	}
+	if limit > MaxSyncLimit {
+		limit = MaxSyncLimit
+	}
+	atSeq, hasMore, members, deltas, err := st.srv.cfg.Store.ReadSyncSnapshot(st.ctx, params.ChannelID, params.LeafPub, params.SinceSeq, limit)
 	if errors.Is(err, store.ErrNotFound) {
 		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "not an active channel member")
 		return
@@ -1025,6 +1132,7 @@ func (st *sessionState) handleChannelSync(req *protocol.RPCRequest) {
 	st.sendOK(req.ReqID, protocol.SyncSnapshotResult{
 		ChannelID: params.ChannelID,
 		AtSeq:     atSeq,
+		HasMore:   hasMore,
 		Members:   summaries,
 		Deltas:    outDeltas,
 	})

@@ -15,3 +15,7 @@ type Presigner interface {
 	PresignPut(key string, ttl time.Duration) (string, map[string]string, error)
 	PresignGet(key string, ttl time.Duration) (string, error)
 }
+
+type ConstrainedPresigner interface {
+	PresignPutWithMeta(key string, ttl time.Duration, contentLength int64, contentType string) (string, map[string]string, error)
+}

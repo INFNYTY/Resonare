@@ -242,7 +242,7 @@ func TestStickerCacheAndDedupeE2E(t *testing.T) {
 		t.Fatalf("leafB join: %v", err)
 	}
 
-	stickerBytes := []byte("fake-png-sticker-payload-for-cache-test")
+	stickerBytes := append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, []byte("fake-png-sticker-payload-for-cache-test")...)
 	stk, err := svcA.ImportSticker(ctx, "image/png", stickerBytes, 128, 128, "wave")
 	if err != nil {
 		t.Fatalf("import sticker: %v", err)

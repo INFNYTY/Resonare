@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"strings"
@@ -49,12 +50,18 @@ func DecodeContactCard(encoded string, expectedServerPub ed25519.PublicKey) (Con
 	if err := VerifyCosigned(card.Identity, SignKindLeafIdentity, expectedServerPub); err != nil {
 		return ContactCard{}, err
 	}
+	if card.Identity.Inner.Kind != SignKindLeafIdentity {
+		return ContactCard{}, ErrKindMismatch
+	}
 	if card.Profile != nil {
 		if err := VerifySigned(card.Profile); err != nil {
 			return ContactCard{}, err
 		}
 		if card.Profile.Kind != SignKindProfile {
 			return ContactCard{}, ErrKindMismatch
+		}
+		if !bytes.Equal(card.Profile.Signer, card.Identity.Inner.Signer) {
+			return ContactCard{}, ErrInvalidSignature
 		}
 	}
 	return card, nil

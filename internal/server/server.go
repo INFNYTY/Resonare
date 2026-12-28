@@ -46,6 +46,7 @@ func New(cfg Config) (*Server, error) {
 		sweeper:  NewSweeper(cfg.Store, cfg.MediaStore, hub, bridge, cfg.Clock, cfg.SweepInterval),
 		mux:      http.NewServeMux(),
 	}
+	s.sweeper.chRate = s.chRate
 	s.mux.HandleFunc("GET "+PathHealthz, s.handleHealthz)
 	s.mux.HandleFunc("GET "+PathWS, s.handleWS)
 	s.mux.HandleFunc("PUT "+PathMediaBlob, s.handleMediaBlobPut)
@@ -83,6 +84,9 @@ func (s *Server) Start(ctx context.Context) error {
 			}
 			if ip.MaxMediaBytes <= 0 {
 				ip.MaxMediaBytes = DefaultMaxMediaBytes
+			}
+			if ip.MaxMediaBytes > mediaMaxBytesCeiling() {
+				ip.MaxMediaBytes = mediaMaxBytesCeiling()
 			}
 			defaultPol = ip
 		}
@@ -171,6 +175,13 @@ func (s *Server) allowChannelCreate(rootPub []byte, maxPerHour int64, nowMs int6
 	return s.chRate.Allow(rootPub, maxPerHour, nowMs)
 }
 
+func (s *Server) effectiveBufferRetention(pol store.PolicyRecord) time.Duration {
+	if pol.BufferRetentionSec > 0 {
+		return time.Duration(pol.BufferRetentionSec) * time.Second
+	}
+	return s.cfg.BufferRetention
+}
+
 func (s *Server) effectiveMediaRetention(pol store.PolicyRecord) time.Duration {
 	if pol.MediaRetentionSec > 0 {
 		return time.Duration(pol.MediaRetentionSec) * time.Second
@@ -179,7 +190,10 @@ func (s *Server) effectiveMediaRetention(pol store.PolicyRecord) time.Duration {
 }
 
 func (s *Server) effectiveMaxMediaBytes(pol store.PolicyRecord) int64 {
-	if pol.MaxMediaBytes > 0 && pol.MaxMediaBytes <= mediaMaxBytesCeiling() {
+	if pol.MaxMediaBytes > 0 {
+		if pol.MaxMediaBytes > mediaMaxBytesCeiling() {
+			return mediaMaxBytesCeiling()
+		}
 		return pol.MaxMediaBytes
 	}
 	return DefaultMaxMediaBytes

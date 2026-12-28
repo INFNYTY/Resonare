@@ -102,13 +102,15 @@ type DMSessionRecord struct {
 }
 
 type MediaObjectRecord struct {
-	ObjectID    [16]byte
-	ChannelID   [16]byte
-	StorageKey  string
-	ContentType string
-	SizeBytes   int64
-	ExpiresAtMs int64
-	CreatedAtMs int64
+	ObjectID     [16]byte
+	ChannelID    [16]byte
+	StorageKey   string
+	ContentType  string
+	SizeBytes    int64
+	UploadState  string
+	UploaderLeaf []byte
+	ExpiresAtMs  int64
+	CreatedAtMs  int64
 }
 
 type MediaFingerprintRecord struct {
@@ -185,7 +187,7 @@ type ChannelStore interface {
 type DMStore interface {
 	CreateDMSession(ctx context.Context, ch ChannelRecord, dm DMSessionRecord) error
 	GetDMSession(ctx context.Context, channelID [16]byte) (DMSessionRecord, error)
-	AcceptDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte) (DMSessionRecord, error)
+	AcceptDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte, nowMs int64) (DMSessionRecord, error)
 	RejectDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte, silent bool) (DMSessionRecord, error)
 	DestroyDMSession(ctx context.Context, channelID [16]byte, actorRoot []byte) (DMSessionRecord, error)
 	SweepExpiredDMSessions(ctx context.Context, nowMs int64) ([]DMSessionRecord, error)
@@ -200,17 +202,21 @@ type BlockStore interface {
 type BufferStore interface {
 	AppendDelta(ctx context.Context, channelID [16]byte, targetLeaf []byte, messageID [16]byte, senderLeaf []byte, serverTimeMs, expiresAtMs int64, seal func(seq uint64) ([]byte, error)) (DeltaRecord, error)
 	RetractDelta(ctx context.Context, channelID, targetMessageID [16]byte, senderLeaf []byte, serverTimeMs, expiresAtMs int64, sealNotice func(seq uint64) ([]byte, error)) (DeltaRecord, error)
-	ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64) (uint64, []MemberRecord, []DeltaRecord, error)
+	ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64, limit int) (uint64, bool, []MemberRecord, []DeltaRecord, error)
 	DeleteExpiredDeltas(ctx context.Context, nowMs int64) (int64, error)
 }
 
 type MediaMetaStore interface {
 	PutMediaObject(ctx context.Context, obj MediaObjectRecord) error
 	GetMediaObject(ctx context.Context, objectID [16]byte) (MediaObjectRecord, error)
+	UpdateMediaObjectByKey(ctx context.Context, storageKey string, sizeBytes int64, uploadState string) (bool, error)
+	CommitMediaObject(ctx context.Context, objectID [16]byte, sizeBytes int64, expiresAtMs int64) error
 	DeleteExpiredMediaObjects(ctx context.Context, nowMs int64) ([]MediaObjectRecord, error)
+	DeleteMediaObject(ctx context.Context, objectID [16]byte) error
 	PutMediaFingerprint(ctx context.Context, fp MediaFingerprintRecord) error
 	GetMediaFingerprintBySHA256(ctx context.Context, sha [32]byte, nowMs int64) (MediaFingerprintRecord, error)
 	ExtendMediaFingerprintTTL(ctx context.Context, sha [32]byte, expiresAtMs int64) error
+	CreateDedupMediaObject(ctx context.Context, sha [32]byte, nowMs int64, obj MediaObjectRecord) (MediaObjectRecord, bool, error)
 	DeleteExpiredMediaFingerprints(ctx context.Context, nowMs int64) (int64, error)
 	CountActiveMediaByStorageKey(ctx context.Context, storageKey string, nowMs int64) (int64, error)
 }

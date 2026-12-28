@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/INFNYTY/resonare/pkg/crypto"
@@ -21,11 +22,14 @@ type LocalUserContext struct {
 }
 
 func (u LocalUserContext) CanAccessRoot(rootPubHex string) bool {
-	if u.Role == LocalRoleAdmin || len(u.AllowedRoots) == 0 {
+	if u.Role == LocalRoleAdmin {
 		return true
 	}
+	if len(u.AllowedRoots) == 0 {
+		return false
+	}
 	for _, allowed := range u.AllowedRoots {
-		if allowed == rootPubHex {
+		if strings.EqualFold(allowed, rootPubHex) {
 			return true
 		}
 	}
@@ -67,14 +71,37 @@ func (s *Service) AuthEnabled(ctx context.Context) (bool, error) {
 }
 
 func (s *Service) SetupAdminUser(ctx context.Context, username, password string) (LocalSessionView, error) {
-	n, err := s.store.countLocalUsers(ctx)
+	username = strings.TrimSpace(username)
+	if username == "" || password == "" {
+		return LocalSessionView{}, ErrInvalidConfig
+	}
+	salt, err := crypto.RandomBytes(crypto.Argon2SaltSize)
 	if err != nil {
+		return LocalSessionView{}, err
+	}
+	hash := crypto.DerivePassphraseKey([]byte(password), salt)
+	defer crypto.Zeroize(hash)
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return LocalSessionView{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM local_users`).Scan(&n); err != nil {
 		return LocalSessionView{}, err
 	}
 	if n > 0 {
 		return LocalSessionView{}, ErrConflict
 	}
-	if err := s.CreateLocalUser(ctx, username, password, LocalRoleAdmin, nil); err != nil {
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO local_users (username, password_salt, password_hash, role, allowed_roots_json, created_ms)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		username, salt, append([]byte(nil), hash...), LocalRoleAdmin, "[]", s.clock().UnixMilli(),
+	); err != nil {
+		return LocalSessionView{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return LocalSessionView{}, err
 	}
 	return s.LoginLocalUser(ctx, username, password)
@@ -215,14 +242,42 @@ func (s *Service) LogoutToken(ctx context.Context, token string) error {
 	return s.store.deleteLocalSession(ctx, tokHash[:])
 }
 
+func isAllowedSameOrigin(r *http.Request) bool {
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/lan/p2p/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if !isAllowedSameOrigin(r) {
+				writeErr(w, http.StatusForbidden, errors.New("cross-origin request blocked"))
+				return
+			}
+			ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+			if r.ContentLength > 0 && ct != "" && !strings.HasPrefix(ct, "application/json") {
+				writeErr(w, http.StatusUnsupportedMediaType, errors.New("application/json required"))
+				return
+			}
+		}
 		if p == PathAPIHealth ||
 			p == PathAPIAuthStatus ||
 			p == PathAPIAuthSetup ||
-			p == PathAPIAuthLogin ||
-			strings.HasPrefix(p, "/api/lan/p2p/") {
+			p == PathAPIAuthLogin {
 			next.ServeHTTP(w, r)
 			return
 		}

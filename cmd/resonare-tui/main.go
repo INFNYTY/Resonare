@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -119,6 +120,7 @@ func main() {
 		os.Exit(1)
 	}
 
+	var activeMu sync.RWMutex
 	var activeLeaf string
 	if len(leaves) > 0 {
 		activeLeaf = leaves[0].LeafPub
@@ -168,7 +170,10 @@ func main() {
 			if json.Unmarshal(ev.Data, &m) != nil {
 				continue
 			}
-			if m.ChannelID == activeCh.ChannelID {
+			activeMu.RLock()
+			curChID := activeCh.ChannelID
+			activeMu.RUnlock()
+			if m.ChannelID == curChID {
 				tag := ""
 				if m.TargetLeaf != "" {
 					tag = " [whisper]"
@@ -205,11 +210,14 @@ func main() {
 		case strings.HasPrefix(line, "/use "):
 			idx, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "/use ")))
 			if err == nil && idx >= 0 && idx < len(channels) {
+				activeMu.Lock()
 				activeCh = channels[idx]
 				if activeCh.LeafPub != "" {
 					activeLeaf = activeCh.LeafPub
 				}
-				fmt.Printf("Switched to #%s\n", activeCh.Slug)
+				slug := activeCh.Slug
+				activeMu.Unlock()
+				fmt.Printf("Switched to #%s\n", slug)
 			}
 		case line == "/leaves":
 			_ = client.doJSON(ctx, http.MethodGet, "/api/leaves", nil, &leaves)

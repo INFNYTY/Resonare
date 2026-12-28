@@ -177,6 +177,10 @@ func (st *sessionState) handlePresenceQuery(req *protocol.RPCRequest) {
 		st.sendOK(req.ReqID, offline)
 		return
 	}
+	if blocked, bErr := st.srv.cfg.Store.IsRootBlocked(st.ctx, targetLeaf.RootPub, st.rootPub); bErr == nil && blocked {
+		st.sendOK(req.ReqID, offline)
+		return
+	}
 	online := st.srv.hub.IsRootOnline(targetLeaf.RootPub)
 	state := st.srv.presence.VisibleState(targetLeaf.RootPub, online, viewerLeaves[0].LeafPub, ch.Kind)
 	st.sendOK(req.ReqID, protocol.PresenceQueryResult{

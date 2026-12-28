@@ -6,10 +6,13 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"time"
+	"net/url"
+	"strings"
 
 	"github.com/INFNYTY/resonare/pkg/crypto"
 	"github.com/INFNYTY/resonare/pkg/protocol"
@@ -170,7 +173,7 @@ func (s *Service) SendCardMessage(ctx context.Context, serverID string, channelI
 	}, &res); err != nil {
 		return MessageView{}, err
 	}
-	row, _, err := s.persistDelta(ctx, serverID, protocol.DeltaFrame{
+	row, inserted, err := s.persistDelta(ctx, serverID, protocol.DeltaFrame{
 		ChannelID:    channelID,
 		ChannelSeq:   res.ChannelSeq,
 		ServerTimeMs: res.ServerTimeMs,
@@ -180,11 +183,69 @@ func (s *Service) SendCardMessage(ctx context.Context, serverID string, channelI
 	if err != nil {
 		return MessageView{}, err
 	}
-	return toMessageView(row), nil
+	view := toMessageView(row)
+	if inserted {
+		s.bus.Publish(Event{Type: EventDelta, TimeMs: s.clock().UnixMilli(), Data: view})
+	}
+	return view, nil
 }
 
 func (s *Service) UploadMedia(ctx context.Context, serverID string, channelID [16]byte, uploaderLeaf []byte, contentType string, data []byte) (protocol.MediaUploadResult, error) {
 	return s.UploadMediaWithDedupe(ctx, serverID, channelID, uploaderLeaf, contentType, data, false)
+}
+
+func isFallbackableRPCError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "(quota_exceeded)") || strings.Contains(msg, "(forbidden)") || strings.Contains(msg, "(unauthorized)") {
+		return false
+	}
+	return strings.Contains(msg, "unknown method") || strings.Contains(msg, "unavailable")
+}
+
+func (s *Service) validateDirectMediaURL(serverID, rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("leaf: invalid direct media url")
+	}
+	targetHost := strings.ToLower(u.Hostname())
+	var relayHost string
+	if srv, sErr := s.store.getServer(s.ctx, serverID); sErr == nil {
+		if ru, rErr := url.Parse(srv.WSURL); rErr == nil {
+			relayHost = strings.ToLower(ru.Hostname())
+		}
+	}
+	if relayHost != "" && targetHost == relayHost {
+		return nil
+	}
+	ip := net.ParseIP(targetHost)
+	if ip != nil {
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsPrivate() || ip.IsUnspecified() {
+			return errors.New("leaf: direct media url points to blocked address")
+		}
+		return nil
+	}
+	if targetHost == "localhost" || strings.HasSuffix(targetHost, ".local") {
+		return errors.New("leaf: direct media url points to blocked host")
+	}
+	return nil
+}
+
+func sanitizeDirectHeaders(hdrs map[string]string) map[string]string {
+	out := make(map[string]string, len(hdrs))
+	for k, v := range hdrs {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "cookie" || lk == "authorization" || lk == "host" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func (s *Service) UploadMediaWithDedupe(ctx context.Context, serverID string, channelID [16]byte, uploaderLeaf []byte, contentType string, data []byte, dedupe bool) (protocol.MediaUploadResult, error) {
@@ -206,7 +267,11 @@ func (s *Service) UploadMediaWithDedupe(ctx context.Context, serverID string, ch
 		SHA256:      shaBytes,
 		Dedupe:      dedupe,
 	}, &initRes)
-	if initErr == nil {
+	if initErr != nil {
+		if !isFallbackableRPCError(initErr) {
+			return protocol.MediaUploadResult{}, initErr
+		}
+	} else {
 		if initRes.Mode == protocol.MediaModeDeduped {
 			return protocol.MediaUploadResult{
 				ObjectID:    initRes.ObjectID,
@@ -215,7 +280,10 @@ func (s *Service) UploadMediaWithDedupe(ctx context.Context, serverID string, ch
 			}, nil
 		}
 		if initRes.Mode == protocol.MediaModePresigned && initRes.UploadURL != "" {
-			if err := httpPutDirect(ctx, initRes.UploadURL, contentType, initRes.UploadHeaders, data); err != nil {
+			if err := s.validateDirectMediaURL(serverID, initRes.UploadURL); err != nil {
+				return protocol.MediaUploadResult{}, err
+			}
+			if err := s.httpPutDirect(ctx, initRes.UploadURL, contentType, sanitizeDirectHeaders(initRes.UploadHeaders), data); err != nil {
 				return protocol.MediaUploadResult{}, err
 			}
 			var commitRes protocol.MediaUploadResult
@@ -242,7 +310,7 @@ func (s *Service) UploadMediaWithDedupe(ctx context.Context, serverID string, ch
 	return res, err
 }
 
-func httpPutDirect(ctx context.Context, targetURL, contentType string, headers map[string]string, data []byte) error {
+func (s *Service) httpPutDirect(ctx context.Context, targetURL, contentType string, headers map[string]string, data []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -254,35 +322,42 @@ func httpPutDirect(ctx context.Context, targetURL, contentType string, headers m
 		req.Header.Set(k, v)
 	}
 	req.ContentLength = int64(len(data))
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("direct media put failed: status %d", resp.StatusCode)
 	}
 	return nil
 }
 
-func httpGetDirect(ctx context.Context, targetURL string, maxBytes int64) ([]byte, string, error) {
+func (s *Service) httpGetDirect(ctx context.Context, targetURL string, maxBytes int64) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, "", err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("direct media get failed: status %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, "", err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, "", errors.New("leaf: direct media exceeds max size")
 	}
 	return data, resp.Header.Get("Content-Type"), nil
 }
@@ -293,12 +368,16 @@ func (s *Service) DownloadMedia(ctx context.Context, serverID string, channelID,
 		return protocol.MediaDownloadResult{}, err
 	}
 	var urlRes protocol.MediaDownloadURLResult
-	if err := conn.Call(ctx, protocol.MethodMediaDownloadURL, protocol.MediaDownloadURLParams{
+	urlErr := conn.Call(ctx, protocol.MethodMediaDownloadURL, protocol.MediaDownloadURLParams{
 		ChannelID:  channelID,
 		ViewerLeaf: viewerLeaf,
 		ObjectID:   objectID,
-	}, &urlRes); err == nil && urlRes.URL != "" {
-		data, ct, getErr := httpGetDirect(ctx, urlRes.URL, 50*1024*1024)
+	}, &urlRes)
+	if urlErr == nil && urlRes.URL != "" {
+		if err := s.validateDirectMediaURL(serverID, urlRes.URL); err != nil {
+			return protocol.MediaDownloadResult{}, err
+		}
+		data, ct, getErr := s.httpGetDirect(ctx, urlRes.URL, 50*1024*1024)
 		if getErr == nil {
 			if urlRes.ContentType != "" {
 				ct = urlRes.ContentType
@@ -309,7 +388,11 @@ func (s *Service) DownloadMedia(ctx context.Context, serverID string, channelID,
 				Data:        data,
 			}, nil
 		}
-		return protocol.MediaDownloadResult{}, getErr
+		if urlRes.SizeBytes > 2*1024*1024 {
+			return protocol.MediaDownloadResult{}, getErr
+		}
+	} else if urlErr != nil && !isFallbackableRPCError(urlErr) {
+		return protocol.MediaDownloadResult{}, urlErr
 	}
 	var res protocol.MediaDownloadResult
 	err = conn.Call(ctx, protocol.MethodMediaDownload, protocol.MediaDownloadParams{

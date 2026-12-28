@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io/fs"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/INFNYTY/resonare/internal/leaf"
+	"github.com/INFNYTY/resonare/pkg/crypto"
 )
 
 type Options struct {
@@ -34,9 +36,10 @@ type Instance struct {
 func loadOrCreateMasterKey(dataDir string) ([]byte, error) {
 	if envHex := os.Getenv("RESONARE_LEAF_KEY"); envHex != "" {
 		raw, err := hex.DecodeString(envHex)
-		if err == nil && len(raw) == 32 {
-			return raw, nil
+		if err != nil || len(raw) != 32 {
+			return nil, errors.New("leafembed: RESONARE_LEAF_KEY must be a 32-byte hex key")
 		}
+		return raw, nil
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
@@ -86,6 +89,14 @@ func wrapWithWebFS(webFS fs.FS, apiHandler http.Handler) http.Handler {
 			w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		case strings.HasSuffix(rel, ".svg"):
 			w.Header().Set("Content-Type", "image/svg+xml")
+		case strings.HasSuffix(rel, ".png"):
+			w.Header().Set("Content-Type", "image/png")
+		case strings.HasSuffix(rel, ".webp"):
+			w.Header().Set("Content-Type", "image/webp")
+		case strings.HasSuffix(rel, ".woff2"):
+			w.Header().Set("Content-Type", "font/woff2")
+		case strings.HasSuffix(rel, ".wasm"):
+			w.Header().Set("Content-Type", "application/wasm")
 		case strings.HasSuffix(rel, ".json"):
 			w.Header().Set("Content-Type", "application/json")
 		}
@@ -120,6 +131,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		MasterKey:  masterKey,
 		Passphrase: opts.Passphrase,
 	})
+	crypto.Zeroize(masterKey)
 	if err != nil {
 		return nil, err
 	}

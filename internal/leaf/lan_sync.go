@@ -70,6 +70,7 @@ type lanPairResponse struct {
 	ResponderID  string `json:"responderId"`
 	ResponderPub string `json:"responderPub"`
 	Label        string `json:"label"`
+	ResponderMAC string `json:"responderMac"`
 }
 
 type lanSyncRequest struct {
@@ -104,10 +105,11 @@ type LANSyncResult struct {
 }
 
 type lanManager struct {
-	mu          sync.Mutex
-	pairing     *LANPairingSession
-	discovered  map[string]DiscoveredLANPeer
-	httpClient  *http.Client
+	mu           sync.Mutex
+	pairing      *LANPairingSession
+	pairFailures int
+	discovered   map[string]DiscoveredLANPeer
+	httpClient   *http.Client
 }
 
 func newLANManager() *lanManager {
@@ -174,13 +176,23 @@ func (s *Service) StartLANDiscovery(ctx context.Context, port int, apiPort uint1
 	if port <= 0 {
 		port = DefaultLANBroadcastPort
 	}
-	instID, _, _, err := s.ensureLANInstance(ctx)
+	runCtx, cancel := context.WithCancel(s.ctx)
+	go func() {
+		select {
+		case <-ctx.Done():
+			cancel()
+		case <-runCtx.Done():
+		}
+	}()
+	instID, _, _, err := s.ensureLANInstance(runCtx)
 	if err != nil {
+		cancel()
 		return err
 	}
 	listenAddr := &net.UDPAddr{IP: net.IPv4zero, Port: port}
 	conn, err := net.ListenUDP("udp4", listenAddr)
 	if err != nil {
+		cancel()
 		return err
 	}
 	bcastAddr := &net.UDPAddr{IP: net.IPv4bcast, Port: port}
@@ -193,7 +205,7 @@ func (s *Service) StartLANDiscovery(ctx context.Context, port int, apiPort uint1
 			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 			n, src, err := conn.ReadFromUDP(buf)
 			if err != nil {
-				if ctx.Err() != nil {
+				if runCtx.Err() != nil {
 					return
 				}
 				continue
@@ -230,7 +242,7 @@ func (s *Service) StartLANDiscovery(ctx context.Context, port int, apiPort uint1
 		send()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				return
 			case <-ticker.C:
 				send()
@@ -298,8 +310,28 @@ func (s *Service) StartLANPairing(ctx context.Context) (LANPairingSession, error
 	}
 	s.lan.mu.Lock()
 	s.lan.pairing = &sess
+	s.lan.pairFailures = 0
 	s.lan.mu.Unlock()
 	return sess, nil
+}
+
+func pairingRespMAC(code string, respPub []byte, initID [16]byte, nonce []byte) []byte {
+	mac := hmac.New(sha256.New, []byte(strings.ToUpper(strings.TrimSpace(code))))
+	mac.Write([]byte(LANPairRespHMACContext))
+	mac.Write(respPub)
+	mac.Write(initID[:])
+	mac.Write(nonce)
+	return mac.Sum(nil)
+}
+
+func (s *Service) recordLANPairFailure() {
+	s.lan.mu.Lock()
+	s.lan.pairFailures++
+	if s.lan.pairFailures >= MaxLANPairingFailures {
+		s.lan.pairing = nil
+		s.lan.pairFailures = 0
+	}
+	s.lan.mu.Unlock()
 }
 
 func (s *Service) handleLANP2PPair(ctx context.Context, req lanPairRequest) (lanPairResponse, error) {
@@ -315,22 +347,35 @@ func (s *Service) handleLANP2PPair(ctx context.Context, req lanPairRequest) (lan
 	}
 	initPub, err := hex.DecodeString(req.InitiatorPub)
 	if err != nil || len(initPub) != ed25519.PublicKeySize {
+		s.recordLANPairFailure()
 		return lanPairResponse{}, ErrInvalidPairingCode
 	}
+	initIDBytes, err := hex.DecodeString(req.InitiatorID)
+	if err != nil || len(initIDBytes) != 16 {
+		s.recordLANPairFailure()
+		return lanPairResponse{}, ErrInvalidPairingCode
+	}
+	var initID [16]byte
+	copy(initID[:], initIDBytes)
 	nonce, err := hex.DecodeString(req.Nonce)
 	if err != nil || hex.EncodeToString(nonce) != sess.Nonce {
+		s.recordLANPairFailure()
 		return lanPairResponse{}, ErrInvalidPairingCode
 	}
 	gotMAC, err := hex.DecodeString(req.MAC)
 	if err != nil {
+		s.recordLANPairFailure()
 		return lanPairResponse{}, ErrInvalidPairingCode
 	}
 	expectedMAC := pairingMAC(sess.Code, initPub, instID, nonce)
 	if subtle.ConstantTimeCompare(gotMAC, expectedMAC) != 1 {
+		s.recordLANPairFailure()
 		return lanPairResponse{}, ErrInvalidPairingCode
 	}
 	s.lan.mu.Lock()
+	code := sess.Code
 	s.lan.pairing = nil
+	s.lan.pairFailures = 0
 	s.lan.mu.Unlock()
 
 	label := req.Label
@@ -346,10 +391,12 @@ func (s *Service) handleLANP2PPair(ctx context.Context, req lanPairRequest) (lan
 	}); err != nil {
 		return lanPairResponse{}, err
 	}
+	respMAC := pairingRespMAC(code, pub, initID, nonce)
 	return lanPairResponse{
 		ResponderID:  hex.EncodeToString(instID[:]),
 		ResponderPub: hex.EncodeToString(pub),
 		Label:        "resonare-leaf",
+		ResponderMAC: hex.EncodeToString(respMAC),
 	}, nil
 }
 
@@ -389,7 +436,7 @@ func (s *Service) CompleteLANPairing(ctx context.Context, peerAddr, code, nonceH
 		return PairedPeerView{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, MaxLANP2PBodyBytes))
 	if resp.StatusCode != http.StatusOK {
 		return PairedPeerView{}, ErrInvalidPairingCode
 	}
@@ -397,9 +444,20 @@ func (s *Service) CompleteLANPairing(ctx context.Context, peerAddr, code, nonceH
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return PairedPeerView{}, err
 	}
+	if !strings.EqualFold(out.ResponderID, strings.TrimSpace(responderIDHex)) {
+		return PairedPeerView{}, ErrInvalidPairingCode
+	}
 	respPub, err := hex.DecodeString(out.ResponderPub)
 	if err != nil || len(respPub) != ed25519.PublicKeySize {
 		return PairedPeerView{}, ErrInvalidConfig
+	}
+	gotRespMAC, err := hex.DecodeString(out.ResponderMAC)
+	if err != nil {
+		return PairedPeerView{}, ErrInvalidPairingCode
+	}
+	wantRespMAC := pairingRespMAC(code, respPub, instID, nonce)
+	if subtle.ConstantTimeCompare(gotRespMAC, wantRespMAC) != 1 {
+		return PairedPeerView{}, ErrInvalidPairingCode
 	}
 	nowMs := s.clock().UnixMilli()
 	peerLabel := label
@@ -556,18 +614,32 @@ func (s *Service) buildLANSyncBundle(ctx context.Context, allowedRoots map[strin
 			Retracted:    m.Retracted,
 		})
 	}
-	contacts, err := s.store.listContacts(ctx)
-	if err == nil {
-		for _, c := range contacts {
-			bundle.Contacts = append(bundle.Contacts, BackupContactItem{
-				LeafPub:       c.LeafPub,
-				ServerPub:     c.ServerPub,
-				DisplayName:   c.DisplayName,
-				CosignedBytes: c.CosignedBytes,
-				ProfileBytes:  c.ProfileBytes,
-				Note:          c.Note,
-				CreatedMs:     c.CreatedMs,
-			})
+	if len(allowedRoots) > 0 {
+		contacts, err := s.store.listContacts(ctx)
+		if err == nil {
+			for _, c := range contacts {
+				bundle.Contacts = append(bundle.Contacts, BackupContactItem{
+					LeafPub:       c.LeafPub,
+					ServerPub:     c.ServerPub,
+					DisplayName:   c.DisplayName,
+					CosignedBytes: c.CosignedBytes,
+					ProfileBytes:  c.ProfileBytes,
+					Note:          c.Note,
+					CreatedMs:     c.CreatedMs,
+				})
+			}
+		}
+		packs, err := s.store.listStylePacks(ctx)
+		if err == nil {
+			for _, p := range packs {
+				bundle.StylePacks = append(bundle.StylePacks, BackupStylePackItem{
+					PackID:       p.PackID,
+					Enabled:      p.Enabled,
+					Priority:     p.Priority,
+					ManifestJSON: p.ManifestJSON,
+					UpdatedMs:    p.UpdatedMs,
+				})
+			}
 		}
 	}
 	return bundle, nil
@@ -575,6 +647,7 @@ func (s *Service) buildLANSyncBundle(ctx context.Context, allowedRoots map[strin
 
 func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) (LANSyncResult, error) {
 	var res LANSyncResult
+	allowedChannels := make(map[string]bool)
 	for _, l := range bundle.Leaves {
 		if _, err := s.store.getRoot(ctx, l.RootPub); err != nil {
 			continue
@@ -632,9 +705,13 @@ func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) 
 			LastSeq:    ch.LastSeq,
 		}); err == nil {
 			res.Channels++
+			allowedChannels[memberCacheKey(ch.ServerID, ch.ChannelID)] = true
 		}
 	}
 	for _, m := range bundle.Messages {
+		if !allowedChannels[memberCacheKey(m.ServerID, m.ChannelID)] {
+			continue
+		}
 		var obj protocol.SignedObject
 		if err := protocol.UnmarshalCBOR(m.RawSigned, &obj); err != nil {
 			continue
@@ -642,24 +719,31 @@ func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) 
 		if err := protocol.VerifySigned(&obj); err != nil {
 			continue
 		}
-		inserted, err := s.store.insertMessageDedup(ctx, MessageRow{
-			ServerID:     m.ServerID,
+		row, inserted, err := s.persistDelta(ctx, m.ServerID, protocol.DeltaFrame{
 			ChannelID:    m.ChannelID,
-			MessageID:    m.MessageID,
 			ChannelSeq:   m.ChannelSeq,
 			ServerTimeMs: m.ServerTimeMs,
-			SenderLeaf:   m.SenderLeaf,
 			TargetLeaf:   m.TargetLeaf,
-			Kind:         m.Kind,
-			Text:         m.Text,
-			RawSigned:    m.RawSigned,
-			Retracted:    m.Retracted,
+			Object:       &obj,
 		})
-		if err == nil && inserted {
+		if err != nil {
+			continue
+		}
+		if inserted {
 			res.Messages++
+		}
+		if m.Retracted && row.MessageID != ([16]byte{}) {
+			_ = s.store.markMessageRetracted(ctx, m.ServerID, m.ChannelID, row.MessageID)
 		}
 	}
 	for _, c := range bundle.Contacts {
+		var cosigned protocol.CosignedObject
+		if protocol.UnmarshalCBOR(c.CosignedBytes, &cosigned) != nil {
+			continue
+		}
+		if protocol.VerifyCosigned(&cosigned, protocol.SignKindLeafIdentity, ed25519.PublicKey(c.ServerPub)) != nil {
+			continue
+		}
 		_ = s.store.upsertContact(ctx, ContactRow{
 			LeafPub:       c.LeafPub,
 			ServerPub:     c.ServerPub,
@@ -670,13 +754,34 @@ func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) 
 			CreatedMs:     c.CreatedMs,
 		})
 	}
+	for _, p := range bundle.StylePacks {
+		_ = s.store.upsertStylePack(ctx, StylePackRow{
+			PackID:       p.PackID,
+			Enabled:      p.Enabled,
+			Priority:     p.Priority,
+			ManifestJSON: p.ManifestJSON,
+			UpdatedMs:    p.UpdatedMs,
+		})
+	}
 	return res, nil
+}
+
+func lanSyncSignMessage(peerID, ephPub string, tsMs int64, commits []string) string {
+	return fmt.Sprintf("%s|%s|%d|%s", peerID, ephPub, tsMs, strings.Join(commits, ","))
 }
 
 func (s *Service) handleLANP2PSync(ctx context.Context, req lanSyncRequest) (lanSyncResponse, error) {
 	peer, err := s.store.getPairedPeer(ctx, req.PeerID)
 	if err != nil {
 		return lanSyncResponse{}, ErrPeerNotPaired
+	}
+	nowMs := s.clock().UnixMilli()
+	diff := nowMs - req.TimestampMs
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > LANSyncMaxClockSkew.Milliseconds() {
+		return lanSyncResponse{}, ErrUnauthorized
 	}
 	ephPub, err := hex.DecodeString(req.EphPub)
 	if err != nil {
@@ -686,7 +791,7 @@ func (s *Service) handleLANP2PSync(ctx context.Context, req lanSyncRequest) (lan
 	if err != nil {
 		return lanSyncResponse{}, ErrUnauthorized
 	}
-	msg := fmt.Sprintf("%s|%s|%d", req.PeerID, req.EphPub, req.TimestampMs)
+	msg := lanSyncSignMessage(req.PeerID, req.EphPub, req.TimestampMs, req.RootCommitments)
 	if !ed25519.Verify(ed25519.PublicKey(peer.PeerPub), []byte(msg), sig) {
 		return lanSyncResponse{}, ErrUnauthorized
 	}
@@ -779,7 +884,7 @@ func (s *Service) SyncWithLANPeer(ctx context.Context, peerID string) (LANSyncRe
 	instIDHex := hex.EncodeToString(instID[:])
 	ephHex := hex.EncodeToString(ephPriv.PublicKey().Bytes())
 	tsMs := s.clock().UnixMilli()
-	sig := ed25519.Sign(priv, []byte(fmt.Sprintf("%s|%s|%d", instIDHex, ephHex, tsMs)))
+	sig := ed25519.Sign(priv, []byte(lanSyncSignMessage(instIDHex, ephHex, tsMs, commits)))
 
 	body, _ := json.Marshal(lanSyncRequest{
 		PeerID:          instIDHex,
@@ -799,13 +904,16 @@ func (s *Service) SyncWithLANPeer(ctx context.Context, peerID string) (LANSyncRe
 		return LANSyncResult{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, MaxLANP2PBodyBytes))
 	if resp.StatusCode != http.StatusOK {
 		return LANSyncResult{}, fmt.Errorf("lan sync failed: status %d", resp.StatusCode)
 	}
 	var out lanSyncResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return LANSyncResult{}, err
+	}
+	if !strings.EqualFold(out.ResponderID, peer.PeerID) {
+		return LANSyncResult{}, ErrUnauthorized
 	}
 	respEphBytes, err := hex.DecodeString(out.ResponderEphPub)
 	if err != nil {

@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"mime"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +39,40 @@ type stickerRow struct {
 	SizeBytes   int64
 	LastUsedMs  int64
 	CreatedMs   int64
+}
+
+func isAllowedStickerMIME(ct string) bool {
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(mt) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeStickerMIME(declared string, data []byte) (string, error) {
+	sniffed := http.DetectContentType(data)
+	if isAllowedStickerMIME(sniffed) {
+		mt, _, _ := mime.ParseMediaType(sniffed)
+		return strings.ToLower(mt), nil
+	}
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		brand := string(data[8:12])
+		if brand == "avif" || brand == "avis" {
+			return "image/avif", nil
+		}
+	}
+	if isAllowedStickerMIME(declared) {
+		mt, _, _ := mime.ParseMediaType(declared)
+		if !strings.HasPrefix(sniffed, "text/") && !strings.Contains(sniffed, "xml") && !strings.Contains(sniffed, "html") {
+			return strings.ToLower(mt), nil
+		}
+	}
+	return "", ErrInvalidConfig
 }
 
 func (s *Service) stickerDir() string {
@@ -143,7 +179,6 @@ func (s *localStore) evictNonFavoriteStickers(ctx context.Context, maxBytes int6
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
 	var evicted []string
 	for rows.Next() && total > maxBytes {
 		var sha string
@@ -153,6 +188,9 @@ func (s *localStore) evictNonFavoriteStickers(ctx context.Context, maxBytes int6
 		}
 		evicted = append(evicted, sha)
 		total -= sz
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
 	for _, sha := range evicted {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM stickers WHERE sha256 = ?`, sha)
@@ -168,8 +206,27 @@ func (s *Service) persistStickerFile(ctx context.Context, shaHex, contentType st
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	if _, statErr := os.Stat(p); statErr != nil {
-		if err := os.WriteFile(p, data, 0o600); err != nil {
+	if info, statErr := os.Stat(p); statErr != nil || info.Size() == 0 {
+		f, err := os.CreateTemp(filepath.Dir(p), shaHex+".*.tmp")
+		if err != nil {
+			return err
+		}
+		tmp := f.Name()
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := os.Chmod(tmp, 0o600); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, p); err != nil {
+			_ = os.Remove(tmp)
 			return err
 		}
 	}
@@ -201,17 +258,18 @@ func (s *Service) ImportSticker(ctx context.Context, contentType string, data []
 	if len(data) == 0 || len(data) > MaxStickerBytes {
 		return StickerView{}, ErrInvalidConfig
 	}
-	if contentType == "" {
-		contentType = "image/png"
+	normalizedCT, err := normalizeStickerMIME(contentType, data)
+	if err != nil {
+		return StickerView{}, err
 	}
 	sum := sha256.Sum256(data)
 	shaHex := hex.EncodeToString(sum[:])
-	if err := s.persistStickerFile(ctx, shaHex, contentType, data, width, height, alt, true); err != nil {
+	if err := s.persistStickerFile(ctx, shaHex, normalizedCT, data, width, height, alt, true); err != nil {
 		return StickerView{}, err
 	}
 	return StickerView{
 		SHA256:      shaHex,
-		ContentType: contentType,
+		ContentType: normalizedCT,
 		Width:       width,
 		Height:      height,
 		Alt:         alt,
@@ -228,6 +286,12 @@ func (s *Service) ListFavoriteStickers(ctx context.Context) ([]StickerView, erro
 	}
 	out := make([]StickerView, 0, len(rows))
 	for _, r := range rows {
+		cached := false
+		if p, pathErr := s.stickerFilePath(r.SHA256); pathErr == nil {
+			if info, statErr := os.Stat(p); statErr == nil && info.Size() > 0 {
+				cached = true
+			}
+		}
 		out = append(out, StickerView{
 			SHA256:      r.SHA256,
 			ContentType: r.ContentType,
@@ -236,7 +300,7 @@ func (s *Service) ListFavoriteStickers(ctx context.Context) ([]StickerView, erro
 			Alt:         r.Alt,
 			Favorite:    r.Favorite,
 			SizeBytes:   r.SizeBytes,
-			Cached:      true,
+			Cached:      cached,
 		})
 	}
 	return out, nil
@@ -247,7 +311,19 @@ func (s *Service) SetStickerFavorite(ctx context.Context, shaHex string, favorit
 	if _, err := s.stickerFilePath(clean); err != nil {
 		return err
 	}
-	return s.store.setStickerFavorite(ctx, clean, favorite, s.clock().UnixMilli())
+	if err := s.store.setStickerFavorite(ctx, clean, favorite, s.clock().UnixMilli()); err != nil {
+		return err
+	}
+	if !favorite {
+		if evicted, err := s.store.evictNonFavoriteStickers(ctx, MaxStickerCacheBytes); err == nil {
+			for _, old := range evicted {
+				if oldPath, pathErr := s.stickerFilePath(old); pathErr == nil {
+					_ = os.Remove(oldPath)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Service) GetStickerBlob(ctx context.Context, shaHex, serverID string, channelID, objectID [16]byte, viewerLeaf []byte) ([]byte, string, bool, error) {
@@ -258,9 +334,13 @@ func (s *Service) GetStickerBlob(ctx context.Context, shaHex, serverID string, c
 	}
 	wantSHA, _ := hex.DecodeString(clean)
 	if data, readErr := os.ReadFile(p); readErr == nil && len(data) > 0 {
-		ct := "image/png"
-		if row, gErr := s.store.getSticker(ctx, clean); gErr == nil && row.ContentType != "" {
-			ct = row.ContentType
+		declared := ""
+		if row, gErr := s.store.getSticker(ctx, clean); gErr == nil {
+			declared = row.ContentType
+		}
+		ct, normErr := normalizeStickerMIME(declared, data)
+		if normErr != nil {
+			return nil, "", false, normErr
 		}
 		s.store.touchSticker(ctx, clean, s.clock().UnixMilli())
 		return data, ct, true, nil
@@ -272,13 +352,16 @@ func (s *Service) GetStickerBlob(ctx context.Context, shaHex, serverID string, c
 	if err != nil {
 		return nil, "", false, err
 	}
+	if len(dl.Data) == 0 || len(dl.Data) > MaxStickerBytes {
+		return nil, "", false, errors.New("leaf: sticker exceeds max size")
+	}
 	sum := sha256.Sum256(dl.Data)
 	if !bytes.Equal(sum[:], wantSHA) {
 		return nil, "", false, errors.New("leaf: sticker sha256 mismatch")
 	}
-	ct := dl.ContentType
-	if ct == "" {
-		ct = "image/png"
+	ct, normErr := normalizeStickerMIME(dl.ContentType, dl.Data)
+	if normErr != nil {
+		return nil, "", false, normErr
 	}
 	_ = s.persistStickerFile(ctx, clean, ct, dl.Data, 0, 0, "", false)
 	return dl.Data, ct, false, nil
@@ -347,7 +430,7 @@ func (s *Service) SendStickerMessage(ctx context.Context, serverID string, chann
 		return MessageView{}, err
 	}
 	s.store.touchSticker(ctx, clean, s.clock().UnixMilli())
-	row, _, err := s.persistDelta(ctx, serverID, protocol.DeltaFrame{
+	row, inserted, err := s.persistDelta(ctx, serverID, protocol.DeltaFrame{
 		ChannelID:    channelID,
 		ChannelSeq:   res.ChannelSeq,
 		ServerTimeMs: res.ServerTimeMs,
@@ -357,5 +440,9 @@ func (s *Service) SendStickerMessage(ctx context.Context, serverID string, chann
 	if err != nil {
 		return MessageView{}, err
 	}
-	return toMessageView(row), nil
+	view := toMessageView(row)
+	if inserted {
+		s.bus.Publish(Event{Type: EventDelta, TimeMs: s.clock().UnixMilli(), Data: view})
+	}
+	return view, nil
 }

@@ -273,7 +273,7 @@ func TestPhase2SilentRejectAndOpaqueRootBlock(t *testing.T) {
 	env.now = env.now.Add(2 * time.Hour)
 	_, _, _ = env.srv.SweepOnce(env.ctx)
 	ev := waitForEventType(t, bobCh, leaf.EventDMState)
-	if stateEv, ok := ev.Data.(protocol.DMStateEvent); !ok || stateEv.State != protocol.DMStateExpired {
+	if stateMap, ok := ev.Data.(map[string]any); !ok || stateMap["state"] != protocol.DMStateExpired {
 		t.Fatalf("expected delayed EXPIRED event after TTL, got %+v", ev)
 	}
 }

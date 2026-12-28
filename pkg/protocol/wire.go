@@ -48,6 +48,7 @@ type HelloParams struct {
 type HelloResult struct {
 	ProtocolVersion uint16        `cbor:"v"`
 	ServerPub       []byte        `cbor:"sp"`
+	HostServer      string        `cbor:"host,omitempty"`
 	Challenge       *SignedObject `cbor:"ch"`
 	Policy          *SignedObject `cbor:"pol"`
 }
@@ -80,7 +81,7 @@ type ServerPolicyPayload struct {
 	AllowDME2EE             bool   `cbor:"dm_e2ee" json:"dm_e2ee"`
 	RequireBotDeclaration   bool   `cbor:"bot_decl" json:"bot_decl"`
 	AllowPublicCreate       bool   `cbor:"pub_create" json:"pub_create"`
-	AllowPrivateCreate      bool   `cbor:"priv_create,omitempty" json:"priv_create"`
+	AllowPrivateCreate      bool   `cbor:"priv_create" json:"priv_create"`
 	BufferRetentionSec      int64  `cbor:"ret_sec" json:"ret_sec"`
 	MediaRetentionSec       int64  `cbor:"media_ret_sec,omitempty" json:"media_ret_sec"`
 	MaxLeavesPerRoot        int64  `cbor:"max_leaves,omitempty" json:"max_leaves"`
@@ -97,7 +98,6 @@ type InviteRedeemParams struct {
 
 type LeafIdentityPayload struct {
 	FormatVersion uint16 `cbor:"v"`
-	RootPub       []byte `cbor:"rp"`
 	LeafPub       []byte `cbor:"lp"`
 	AgreementPub  []byte `cbor:"ap"`
 	ServerPub     []byte `cbor:"sp"`
@@ -179,18 +179,20 @@ type MessageSendParams struct {
 type SyncRequestParams struct {
 	ChannelID [16]byte `cbor:"ch"`
 	SinceSeq  uint64   `cbor:"since"`
+	Limit     int      `cbor:"limit,omitempty"`
 }
 
 type MemberSummary struct {
-	LeafPub  []byte        `cbor:"leaf"`
-	Role     string        `cbor:"role"`
+	LeafPub  []byte          `cbor:"leaf"`
+	Role     string          `cbor:"role"`
 	Identity *CosignedObject `cbor:"id,omitempty"`
-	Profile  *SignedObject `cbor:"prof,omitempty"`
+	Profile  *SignedObject   `cbor:"prof,omitempty"`
 }
 
 type SyncSnapshotResult struct {
 	ChannelID [16]byte        `cbor:"ch"`
 	AtSeq     uint64          `cbor:"at_seq"`
+	HasMore   bool            `cbor:"more,omitempty"`
 	Members   []MemberSummary `cbor:"members"`
 	Deltas    []DeltaFrame    `cbor:"deltas"`
 }

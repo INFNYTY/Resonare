@@ -29,11 +29,14 @@ func staticWebHandler(webDir string, apiHandler http.Handler) http.Handler {
 			apiHandler.ServeHTTP(w, r)
 			return
 		}
-		clean := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
-		target := filepath.Join(absDir, clean)
-		if info, err := os.Stat(target); err == nil && !info.IsDir() {
-			fsrv.ServeHTTP(w, r)
-			return
+		clean := filepath.Clean("/" + strings.TrimPrefix(r.URL.Path, "/"))
+		target := filepath.Join(absDir, strings.TrimPrefix(clean, "/"))
+		rel, relErr := filepath.Rel(absDir, target)
+		if relErr == nil && !strings.HasPrefix(rel, "..") {
+			if info, err := os.Stat(target); err == nil && !info.IsDir() {
+				fsrv.ServeHTTP(w, r)
+				return
+			}
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, filepath.Join(absDir, "index.html"))

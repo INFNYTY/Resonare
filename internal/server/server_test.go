@@ -159,6 +159,7 @@ func TestServerRestartPreservesChannelsAndSeq(t *testing.T) {
 		t.Fatalf("create invite: %v", err)
 	}
 	rootPub, rootPriv, _ := crypto.GenerateSigningKeypair()
+	_ = rootPub
 	leafPub, leafPriv, _ := crypto.GenerateSigningKeypair()
 	agr, _ := crypto.GenerateAgreementKeypair()
 
@@ -167,7 +168,6 @@ func TestServerRestartPreservesChannelsAndSeq(t *testing.T) {
 
 	leafID, _ := protocol.SealSigned(protocol.SignKindLeafIdentity, leafPriv, protocol.LeafIdentityPayload{
 		FormatVersion: protocol.ProtocolVersion,
-		RootPub:       rootPub,
 		LeafPub:       leafPub,
 		AgreementPub:  agr.PublicKey().Bytes(),
 		ServerPub:     srv1.ServerPub(),

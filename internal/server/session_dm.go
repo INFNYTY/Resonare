@@ -21,6 +21,34 @@ func (st *sessionState) handleDMRequest(req *protocol.RPCRequest) {
 	if !st.requireOwnedActiveLeaf(req.ReqID, params.InitiatorLeaf) {
 		return
 	}
+	if bytes.Equal(params.InitiatorLeaf, params.TargetLeaf) {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "cannot start dm with self")
+		return
+	}
+	if params.InitialObject != nil {
+		if err := protocol.VerifySigned(params.InitialObject); err != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid initial message signature")
+			return
+		}
+		if !bytes.Equal(params.InitialObject.Signer, params.InitiatorLeaf) || !isAllowedMessageKind(params.InitialObject.Kind) {
+			st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid initial message signer or kind")
+			return
+		}
+		if params.InitialObject.Kind == protocol.SignKindEncryptedDM {
+			if pol, err := st.srv.currentPolicy(st.ctx); err != nil {
+				st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+				return
+			} else if !pol.AllowDME2EE {
+				st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "dm e2ee disabled by server policy")
+				return
+			}
+		}
+	}
+	initLeafRec, err := st.srv.cfg.Store.GetLeaf(st.ctx, params.InitiatorLeaf)
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
 	targetLeaf, err := st.srv.cfg.Store.GetLeaf(st.ctx, params.TargetLeaf)
 	if errors.Is(err, store.ErrNotFound) || targetLeaf.Status != store.StatusActive {
 		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "target leaf not found")
@@ -65,18 +93,9 @@ func (st *sessionState) handleDMRequest(req *protocol.RPCRequest) {
 	}
 
 	if !blocked && params.InitialObject != nil {
-		if err := protocol.VerifySigned(params.InitialObject); err != nil {
-			st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid initial message signature")
-			return
-		}
-		if params.InitialObject.Kind == protocol.SignKindEncryptedDM {
-			if pol, err := st.srv.currentPolicy(st.ctx); err == nil && !pol.AllowDME2EE {
-				st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "dm e2ee disabled by server policy")
-				return
-			}
-		}
 		msgID := extractMessageID(params.InitialObject)
-		retExp := nowMs + st.srv.cfg.BufferRetention.Milliseconds()
+		pol, _ := st.srv.currentPolicy(st.ctx)
+		retExp := nowMs + st.srv.effectiveBufferRetention(pol).Milliseconds()
 		_, _ = st.srv.cfg.Store.AppendDelta(st.ctx, chID, nil, msgID, params.InitiatorLeaf, nowMs, retExp, func(seq uint64) ([]byte, error) {
 			return st.srv.sealDelta(chID, seq, params.InitialObject)
 		})
@@ -84,10 +103,11 @@ func (st *sessionState) handleDMRequest(req *protocol.RPCRequest) {
 
 	if !blocked {
 		if raw, err := encodeEventFrame(protocol.EventDMRequest, protocol.DMRequestEvent{
-			ChannelID:     chID,
-			InitiatorLeaf: params.InitiatorLeaf,
-			TargetLeaf:    params.TargetLeaf,
-			ExpiresAtMs:   expiresAtMs,
+			ChannelID:         chID,
+			InitiatorLeaf:     params.InitiatorLeaf,
+			InitiatorAgreePub: initLeafRec.AgreementPub,
+			TargetLeaf:        params.TargetLeaf,
+			ExpiresAtMs:       expiresAtMs,
 		}); err == nil {
 			st.srv.hub.FanoutRoots([][]byte{targetLeaf.RootPub}, 0, raw)
 		}
@@ -109,7 +129,7 @@ func (st *sessionState) handleDMAccept(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
 		return
 	}
-	dm, err := st.srv.cfg.Store.AcceptDMSession(st.ctx, params.ChannelID, st.rootPub)
+	dm, err := st.srv.cfg.Store.AcceptDMSession(st.ctx, params.ChannelID, st.rootPub, st.srv.cfg.Clock().UnixMilli())
 	if err != nil {
 		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, err.Error())
 		return
@@ -166,11 +186,15 @@ func (st *sessionState) handleDMDestroy(req *protocol.RPCRequest) {
 		ChannelID: dm.ChannelID,
 		State:     protocol.DMStateDestroyed,
 	}); err == nil {
-		peer := dm.TargetRoot
-		if bytes.Equal(st.rootPub, dm.TargetRoot) {
-			peer = dm.InitiatorRoot
+		roots := [][]byte{st.rootPub}
+		if !dm.SilentRejected {
+			peer := dm.TargetRoot
+			if bytes.Equal(st.rootPub, dm.TargetRoot) {
+				peer = dm.InitiatorRoot
+			}
+			roots = append(roots, peer)
 		}
-		st.srv.hub.FanoutRoots([][]byte{peer, st.rootPub}, 0, raw)
+		st.srv.hub.FanoutRoots(roots, 0, raw)
 	}
 	st.sendOK(req.ReqID, protocol.DMStateEvent{ChannelID: dm.ChannelID, State: protocol.DMStateDestroyed})
 }

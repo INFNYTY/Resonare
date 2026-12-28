@@ -97,7 +97,7 @@ var SQLiteDialect = Dialect{
 			PRIMARY KEY (channel_id, channel_seq)
 		) STRICT`,
 		`CREATE INDEX IF NOT EXISTS idx_buffered_deltas_expires ON buffered_deltas(expires_at_ms)`,
-		`CREATE INDEX IF NOT EXISTS idx_buffered_deltas_msg ON buffered_deltas(channel_id, message_id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_buffered_deltas_msg ON buffered_deltas(channel_id, message_id) WHERE message_id IS NOT NULL`,
 		`CREATE TABLE IF NOT EXISTS root_blocks (
 			blocker_root BLOB NOT NULL REFERENCES root_identities(root_pub),
 			blocked_root BLOB NOT NULL REFERENCES root_identities(root_pub),
@@ -122,6 +122,8 @@ var SQLiteDialect = Dialect{
 			storage_key TEXT NOT NULL,
 			content_type TEXT NOT NULL,
 			size_bytes INTEGER NOT NULL,
+			upload_state TEXT NOT NULL DEFAULT 'committed',
+			uploader_leaf BLOB,
 			expires_at_ms INTEGER NOT NULL,
 			created_at_ms INTEGER NOT NULL
 		) STRICT`,
@@ -229,7 +231,7 @@ var PostgresDialect = Dialect{
 			PRIMARY KEY (channel_id, channel_seq)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_buffered_deltas_expires ON buffered_deltas(expires_at_ms)`,
-		`CREATE INDEX IF NOT EXISTS idx_buffered_deltas_msg ON buffered_deltas(channel_id, message_id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_buffered_deltas_msg ON buffered_deltas(channel_id, message_id) WHERE message_id IS NOT NULL`,
 		`CREATE TABLE IF NOT EXISTS root_blocks (
 			blocker_root BYTEA NOT NULL REFERENCES root_identities(root_pub),
 			blocked_root BYTEA NOT NULL REFERENCES root_identities(root_pub),
@@ -254,6 +256,8 @@ var PostgresDialect = Dialect{
 			storage_key TEXT NOT NULL,
 			content_type TEXT NOT NULL,
 			size_bytes BIGINT NOT NULL,
+			upload_state TEXT NOT NULL DEFAULT 'committed',
+			uploader_leaf BYTEA,
 			expires_at_ms BIGINT NOT NULL,
 			created_at_ms BIGINT NOT NULL
 		)`,

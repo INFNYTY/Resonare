@@ -27,6 +27,17 @@ const (
 	DefaultMaxMediaBytes           = int64(10 * 1024 * 1024)
 	DefaultMaxChannelCreatePerHour = int64(10)
 	MediaTicketTTL                 = 5 * time.Minute
+	MediaTicketHKDFInfo            = "resonare-media-ticket-v1"
+	MediaUploadPending             = "pending"
+	MediaUploadCommitted           = "committed"
+	MaxInlineMediaBytes            = 2 * 1024 * 1024
+	DefaultSyncLimit               = 200
+	MaxSyncLimit                   = 500
+	MaxSyncOffersPerRoot           = 8
+	DefaultMaxAdminBodyBytes       = int64(64 * 1024)
+	MaxInviteTTLHours              = int64(87600)
+	AdminAuthMaxFailures           = 10
+	AdminAuthWindow                = time.Minute
 
 	PathWS        = "/ws"
 	PathHealthz   = "/healthz"

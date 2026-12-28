@@ -51,13 +51,25 @@ func checkS3SigV4Presigned(r *http.Request, accessKey, secretKey, region string)
 	gotSig := q.Get("X-Amz-Signature")
 	amzDate := q.Get("X-Amz-Date")
 	cred := q.Get("X-Amz-Credential")
-	if gotSig == "" || len(amzDate) < 8 || q.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || q.Get("X-Amz-SignedHeaders") != "host" {
+	signedHeaders := q.Get("X-Amz-SignedHeaders")
+	if gotSig == "" || len(amzDate) < 8 || q.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || signedHeaders == "" {
 		return false
 	}
 	dateStamp := amzDate[:8]
 	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, region)
 	if cred != accessKey+"/"+scope {
 		return false
+	}
+	hdrList := strings.Split(signedHeaders, ";")
+	var canonicalHeaders strings.Builder
+	for _, h := range hdrList {
+		if h == "host" {
+			canonicalHeaders.WriteString("host:" + r.Host + "\n")
+		} else if h == "content-length" {
+			canonicalHeaders.WriteString("content-length:" + fmt.Sprintf("%d", r.ContentLength) + "\n")
+		} else {
+			canonicalHeaders.WriteString(h + ":" + strings.TrimSpace(r.Header.Get(h)) + "\n")
+		}
 	}
 	keys := make([]string, 0, len(q))
 	for k := range q {
@@ -71,7 +83,7 @@ func checkS3SigV4Presigned(r *http.Request, accessKey, secretKey, region string)
 	for _, k := range keys {
 		parts = append(parts, rfc3986EscapeTest(k)+"="+rfc3986EscapeTest(q.Get(k)))
 	}
-	cr := strings.Join([]string{r.Method, r.URL.EscapedPath(), strings.Join(parts, "&"), fmt.Sprintf("host:%s\n", r.Host), "host", "UNSIGNED-PAYLOAD"}, "\n")
+	cr := strings.Join([]string{r.Method, r.URL.EscapedPath(), strings.Join(parts, "&"), canonicalHeaders.String(), signedHeaders, "UNSIGNED-PAYLOAD"}, "\n")
 	crHash := sha256.Sum256([]byte(cr))
 	sts := strings.Join([]string{"AWS4-HMAC-SHA256", amzDate, scope, hex.EncodeToString(crHash[:])}, "\n")
 	kDate := hmacSHA256Bytes([]byte("AWS4"+secretKey), []byte(dateStamp))

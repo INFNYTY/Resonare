@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,8 +21,13 @@ import (
 
 func TestPhase4ArchiveBotSyncOfferEndToEnd(t *testing.T) {
 	ctx := context.Background()
+	var clockMu sync.Mutex
 	clockNow := time.Now().UTC()
-	clock := func() time.Time { return clockNow }
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clockNow
+	}
 
 	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "srv.db"))
 	if err != nil {
@@ -112,7 +118,9 @@ func TestPhase4ArchiveBotSyncOfferEndToEnd(t *testing.T) {
 		t.Fatalf("expected archive bot to persist 3 messages, got %d", len(botMsgs))
 	}
 
+	clockMu.Lock()
 	clockNow = clockNow.Add(5 * time.Minute)
+	clockMu.Unlock()
 	purged, _, err := srv.SweepOnce(ctx)
 	if err != nil || purged != 3 {
 		t.Fatalf("expected 3 purged deltas on server, got %d (%v)", purged, err)

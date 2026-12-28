@@ -35,9 +35,16 @@ const (
 	DefaultLANPairingTTL    = 5 * time.Minute
 	DefaultLANDiscoverTTL   = 30 * time.Second
 	DefaultSessionTTL       = 7 * 24 * time.Hour
+	MaxLANPairingFailures   = 5
+	LANSyncMaxClockSkew     = 60 * time.Second
 	LANPairHMACContext      = "resonare/lan-pair/v2"
+	LANPairRespHMACContext  = "resonare/lan-pair-resp/v2"
 	LANSyncSalt             = "resonare/lan-sync/v2"
 	LANSyncKeyInfo          = "lan-sync-aead-key"
+	DMContentPrefixV2       = "RDM2"
+	HeaderFileKey           = "X-Resonare-File-Key"
+	MaxAPIRequestBytes      = int64(24 * 1024 * 1024)
+	MaxLANP2PBodyBytes      = int64(32 * 1024 * 1024)
 	LocalRoleAdmin          = "admin"
 	LocalRoleUser           = "user"
 

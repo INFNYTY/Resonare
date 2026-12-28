@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/INFNYTY/resonare/internal/server/store"
@@ -31,7 +32,18 @@ func (a *Adapter) Migrate(ctx context.Context) error {
 			return fmt.Errorf("sqlstore migrate (%s): %w", a.dialect.Name, err)
 		}
 	}
+	a.ensureOptionalColumns(ctx)
 	return nil
+}
+
+func (a *Adapter) ensureOptionalColumns(ctx context.Context) {
+	if a.dialect.Name == "postgres" {
+		_, _ = a.db.ExecContext(ctx, `ALTER TABLE media_objects ADD COLUMN IF NOT EXISTS upload_state TEXT NOT NULL DEFAULT 'committed'`)
+		_, _ = a.db.ExecContext(ctx, `ALTER TABLE media_objects ADD COLUMN IF NOT EXISTS uploader_leaf BYTEA`)
+		return
+	}
+	_, _ = a.db.ExecContext(ctx, `ALTER TABLE media_objects ADD COLUMN upload_state TEXT NOT NULL DEFAULT 'committed'`)
+	_, _ = a.db.ExecContext(ctx, `ALTER TABLE media_objects ADD COLUMN uploader_leaf BLOB`)
 }
 
 func (a *Adapter) Close() error {
@@ -72,9 +84,14 @@ func isUniqueViolation(err error) bool {
 	if err == nil {
 		return false
 	}
+	var sqlStater interface{ SQLState() string }
+	if errors.As(err, &sqlStater) && sqlStater.SQLState() == "23505" {
+		return true
+	}
 	msg := err.Error()
 	return strings.Contains(msg, "UNIQUE constraint failed") ||
-		strings.Contains(msg, "duplicate key value violates unique constraint")
+		strings.Contains(msg, "duplicate key value violates unique constraint") ||
+		strings.Contains(msg, "SQLSTATE 23505")
 }
 
 func (a *Adapter) GetPolicy(ctx context.Context) (store.PolicyRecord, error) {
@@ -332,39 +349,31 @@ func (a *Adapter) RetireLeaf(ctx context.Context, leafPub []byte) error {
 }
 
 func (a *Adapter) UpsertProfile(ctx context.Context, prof store.ProfileRecord) error {
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var currentRev int64
-	sel := fmt.Sprintf(`SELECT revision FROM profiles WHERE leaf_pub = %s`, a.p(1))
-	err = tx.QueryRowContext(ctx, sel, prof.LeafPub).Scan(&currentRev)
-	if errors.Is(err, sql.ErrNoRows) {
-		ins := fmt.Sprintf(
-			`INSERT INTO profiles (leaf_pub, revision, signed_profile_bytes, updated_at_ms) VALUES (%s, %s, %s, %s)`,
-			a.p(1), a.p(2), a.p(3), a.p(4),
-		)
-		if _, err := tx.ExecContext(ctx, ins, prof.LeafPub, int64(prof.Revision), prof.SignedProfileBytes, prof.UpdatedAtMs); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-	if err != nil {
-		return err
-	}
-	if int64(prof.Revision) <= currentRev {
+	if prof.Revision > math.MaxInt64 {
 		return store.ErrConflict
 	}
-	upd := fmt.Sprintf(
-		`UPDATE profiles SET revision = %s, signed_profile_bytes = %s, updated_at_ms = %s WHERE leaf_pub = %s`,
+	query := fmt.Sprintf(
+		`INSERT INTO profiles (leaf_pub, revision, signed_profile_bytes, updated_at_ms)
+		 VALUES (%s, %s, %s, %s)
+		 ON CONFLICT (leaf_pub) DO UPDATE SET
+		   revision = EXCLUDED.revision,
+		   signed_profile_bytes = EXCLUDED.signed_profile_bytes,
+		   updated_at_ms = EXCLUDED.updated_at_ms
+		 WHERE profiles.revision < EXCLUDED.revision`,
 		a.p(1), a.p(2), a.p(3), a.p(4),
 	)
-	if _, err := tx.ExecContext(ctx, upd, int64(prof.Revision), prof.SignedProfileBytes, prof.UpdatedAtMs, prof.LeafPub); err != nil {
+	res, err := a.db.ExecContext(ctx, query, prof.LeafPub, int64(prof.Revision), prof.SignedProfileBytes, prof.UpdatedAtMs)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return store.ErrConflict
+	}
+	return nil
 }
 
 func (a *Adapter) GetProfile(ctx context.Context, leafPub []byte) (store.ProfileRecord, error) {
@@ -594,8 +603,11 @@ func (a *Adapter) LeaveChannel(ctx context.Context, channelID [16]byte, leafPub 
 	if err != nil {
 		return err
 	}
-	if role == protocol.MemberRoleOwner && (kind == protocol.ChannelKindPublic || kind == protocol.ChannelKindPrivate) {
+	if role == protocol.MemberRoleOwner && (kind == protocol.ChannelKindPublic || kind == protocol.ChannelKindPrivate || kind == protocol.ChannelKindPersonal) {
 		return store.ErrCannotLeaveAsOwner
+	}
+	if kind == protocol.ChannelKindDM {
+		return store.ErrForbidden
 	}
 
 	del := fmt.Sprintf(`DELETE FROM channel_members WHERE channel_id = %s AND leaf_pub = %s`, a.p(1), a.p(2))
@@ -633,6 +645,9 @@ func (a *Adapter) SetMemberRole(ctx context.Context, channelID [16]byte, actorLe
 			return store.ErrNotFound
 		}
 		return err
+	}
+	if bytes.Equal(actorLeaf, targetLeaf) && newRole != protocol.MemberRoleOwner {
+		return store.ErrForbidden
 	}
 
 	upd := fmt.Sprintf(`UPDATE channel_members SET role = %s WHERE channel_id = %s AND leaf_pub = %s`, a.p(1), a.p(2), a.p(3))
@@ -677,6 +692,12 @@ func (a *Adapter) BanLeafWithShadowFreeze(ctx context.Context, channelID [16]byt
 		}
 		return store.BanResult{}, err
 	}
+	if roleRank(targetRole) >= actorRank && !bytes.Equal(actorRoot, targetRoot) {
+		return store.BanResult{}, store.ErrForbidden
+	}
+	if bytes.Equal(actorRoot, targetRoot) && (bytes.Equal(actorLeaf, targetLeaf) || roleRank(targetRole) >= actorRank) {
+		return store.BanResult{}, store.ErrForbidden
+	}
 
 	maxTargetRank := roleRank(targetRole)
 	rootRolesQuery := fmt.Sprintf(`SELECT role FROM channel_members WHERE channel_id = %s AND root_pub = %s AND state = %s`, a.p(1), a.p(2), a.p(3))
@@ -703,7 +724,16 @@ func (a *Adapter) BanLeafWithShadowFreeze(ctx context.Context, channelID [16]byt
 		return store.BanResult{}, err
 	}
 
-	if maxTargetRank >= actorRank && !bytes.Equal(actorRoot, targetRoot) {
+	if bytes.Equal(actorRoot, targetRoot) {
+		if err := tx.Commit(); err != nil {
+			return store.BanResult{}, err
+		}
+		return store.BanResult{
+			TargetRemoved: true,
+		}, nil
+	}
+
+	if maxTargetRank >= actorRank {
 		if err := tx.Commit(); err != nil {
 			return store.BanResult{}, err
 		}
@@ -909,7 +939,7 @@ func (a *Adapter) GetDMSession(ctx context.Context, channelID [16]byte) (store.D
 	return rec, err
 }
 
-func (a *Adapter) AcceptDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte) (store.DMSessionRecord, error) {
+func (a *Adapter) AcceptDMSession(ctx context.Context, channelID [16]byte, targetRoot []byte, nowMs int64) (store.DMSessionRecord, error) {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return store.DMSessionRecord{}, err
@@ -928,12 +958,16 @@ func (a *Adapter) AcceptDMSession(ctx context.Context, channelID [16]byte, targe
 	if err != nil {
 		return rec, err
 	}
-	if !bytes.Equal(rec.TargetRoot, targetRoot) || rec.State != protocol.DMStatePending || rec.SilentRejected {
+	if !bytes.Equal(rec.TargetRoot, targetRoot) || rec.State != protocol.DMStatePending || rec.SilentRejected || (rec.ExpiresAtMs > 0 && nowMs >= rec.ExpiresAtMs) {
 		return rec, store.ErrForbidden
 	}
-	upd := fmt.Sprintf(`UPDATE dm_sessions SET state = %s WHERE channel_id = %s`, a.p(1), a.p(2))
-	if _, err := tx.ExecContext(ctx, upd, protocol.DMStateActive, channelID[:]); err != nil {
+	upd := fmt.Sprintf(`UPDATE dm_sessions SET state = %s WHERE channel_id = %s AND state = %s`, a.p(1), a.p(2), a.p(3))
+	res, err := tx.ExecContext(ctx, upd, protocol.DMStateActive, channelID[:], protocol.DMStatePending)
+	if err != nil {
 		return rec, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return rec, store.ErrForbidden
 	}
 	rec.State = protocol.DMStateActive
 	return rec, tx.Commit()
@@ -1046,18 +1080,24 @@ func (a *Adapter) SweepExpiredDMSessions(ctx context.Context, nowMs int64) ([]st
 		return nil, err
 	}
 
-	upd := fmt.Sprintf(`UPDATE dm_sessions SET state = %s WHERE channel_id = %s`, a.p(1), a.p(2))
+	upd := fmt.Sprintf(`UPDATE dm_sessions SET state = %s WHERE channel_id = %s AND state = %s`, a.p(1), a.p(2), a.p(3))
 	delDeltas := fmt.Sprintf(`DELETE FROM buffered_deltas WHERE channel_id = %s`, a.p(1))
+	var actuallyExpired []store.DMSessionRecord
 	for i := range expired {
+		res, err := tx.ExecContext(ctx, upd, protocol.DMStateExpired, expired[i].ChannelID[:], protocol.DMStatePending)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, delDeltas, expired[i].ChannelID[:]); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, upd, protocol.DMStateExpired, expired[i].ChannelID[:]); err != nil {
-			return nil, err
-		}
 		expired[i].State = protocol.DMStateExpired
+		actuallyExpired = append(actuallyExpired, expired[i])
 	}
-	return expired, tx.Commit()
+	return actuallyExpired, tx.Commit()
 }
 
 func (a *Adapter) AddRootBlock(ctx context.Context, blockerRoot, blockedRoot []byte, nowMs int64) error {
@@ -1127,6 +1167,9 @@ func (a *Adapter) AppendDelta(ctx context.Context, channelID [16]byte, targetLea
 		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7), a.p(8),
 	)
 	if _, err := tx.ExecContext(ctx, ins, channelID[:], seq, serverTimeMs, nullableBytes(targetLeaf), msgIDArg, nullableBytes(senderLeaf), sealed, expiresAtMs); err != nil {
+		if isUniqueViolation(err) {
+			return store.DeltaRecord{}, store.ErrConflict
+		}
 		return store.DeltaRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1158,8 +1201,8 @@ func (a *Adapter) RetractDelta(ctx context.Context, channelID, targetMessageID [
 		if !bytes.Equal(origSender, senderLeaf) {
 			return store.DeltaRecord{}, store.ErrForbidden
 		}
-		del := fmt.Sprintf(`DELETE FROM buffered_deltas WHERE channel_id = %s AND message_id = %s`, a.p(1), a.p(2))
-		if _, err := tx.ExecContext(ctx, del, channelID[:], targetMessageID[:]); err != nil {
+		del := fmt.Sprintf(`DELETE FROM buffered_deltas WHERE channel_id = %s AND message_id = %s AND sender_leaf = %s`, a.p(1), a.p(2), a.p(3))
+		if _, err := tx.ExecContext(ctx, del, channelID[:], targetMessageID[:], senderLeaf); err != nil {
 			return store.DeltaRecord{}, err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -1205,12 +1248,16 @@ func (a *Adapter) RetractDelta(ctx context.Context, channelID, targetMessageID [
 }
 
 func (a *Adapter) PutMediaObject(ctx context.Context, obj store.MediaObjectRecord) error {
+	state := obj.UploadState
+	if state == "" {
+		state = "committed"
+	}
 	query := fmt.Sprintf(
-		`INSERT INTO media_objects (object_id, channel_id, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms)
-		 VALUES (%s, %s, %s, %s, %s, %s, %s)`,
-		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7),
+		`INSERT INTO media_objects (object_id, channel_id, storage_key, content_type, size_bytes, upload_state, uploader_leaf, expires_at_ms, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7), a.p(8), a.p(9),
 	)
-	_, err := a.db.ExecContext(ctx, query, obj.ObjectID[:], obj.ChannelID[:], obj.StorageKey, obj.ContentType, obj.SizeBytes, obj.ExpiresAtMs, obj.CreatedAtMs)
+	_, err := a.db.ExecContext(ctx, query, obj.ObjectID[:], obj.ChannelID[:], obj.StorageKey, obj.ContentType, obj.SizeBytes, state, nullableBytes(obj.UploaderLeaf), obj.ExpiresAtMs, obj.CreatedAtMs)
 	return err
 }
 
@@ -1218,17 +1265,104 @@ func (a *Adapter) GetMediaObject(ctx context.Context, objectID [16]byte) (store.
 	var rec store.MediaObjectRecord
 	var oRaw, cRaw []byte
 	query := fmt.Sprintf(
-		`SELECT object_id, channel_id, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms
+		`SELECT object_id, channel_id, storage_key, content_type, size_bytes, upload_state, uploader_leaf, expires_at_ms, created_at_ms
 		 FROM media_objects WHERE object_id = %s`,
 		a.p(1),
 	)
-	err := a.db.QueryRowContext(ctx, query, objectID[:]).Scan(&oRaw, &cRaw, &rec.StorageKey, &rec.ContentType, &rec.SizeBytes, &rec.ExpiresAtMs, &rec.CreatedAtMs)
+	err := a.db.QueryRowContext(ctx, query, objectID[:]).Scan(&oRaw, &cRaw, &rec.StorageKey, &rec.ContentType, &rec.SizeBytes, &rec.UploadState, &rec.UploaderLeaf, &rec.ExpiresAtMs, &rec.CreatedAtMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rec, store.ErrNotFound
 	}
 	rec.ObjectID = toID(oRaw)
 	rec.ChannelID = toID(cRaw)
 	return rec, err
+}
+
+func (a *Adapter) UpdateMediaObjectByKey(ctx context.Context, storageKey string, sizeBytes int64, uploadState string) (bool, error) {
+	query := fmt.Sprintf(
+		`UPDATE media_objects SET size_bytes = %s, upload_state = %s WHERE storage_key = %s AND upload_state = %s`,
+		a.p(1), a.p(2), a.p(3), a.p(4),
+	)
+	res, err := a.db.ExecContext(ctx, query, sizeBytes, uploadState, storageKey, "pending")
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (a *Adapter) CommitMediaObject(ctx context.Context, objectID [16]byte, sizeBytes int64, expiresAtMs int64) error {
+	query := fmt.Sprintf(
+		`UPDATE media_objects SET size_bytes = %s, upload_state = %s, expires_at_ms = %s WHERE object_id = %s`,
+		a.p(1), a.p(2), a.p(3), a.p(4),
+	)
+	res, err := a.db.ExecContext(ctx, query, sizeBytes, "committed", expiresAtMs, objectID[:])
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (a *Adapter) DeleteMediaObject(ctx context.Context, objectID [16]byte) error {
+	query := fmt.Sprintf(`DELETE FROM media_objects WHERE object_id = %s`, a.p(1))
+	_, err := a.db.ExecContext(ctx, query, objectID[:])
+	return err
+}
+
+func (a *Adapter) CreateDedupMediaObject(ctx context.Context, sha [32]byte, nowMs int64, obj store.MediaObjectRecord) (store.MediaObjectRecord, bool, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return store.MediaObjectRecord{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var fp store.MediaFingerprintRecord
+	var shaRaw []byte
+	selFP := fmt.Sprintf(
+		`SELECT sha256, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms
+		 FROM media_fingerprints WHERE sha256 = %s AND (expires_at_ms = 0 OR expires_at_ms > %s)`,
+		a.p(1), a.p(2),
+	)
+	err = tx.QueryRowContext(ctx, selFP, sha[:], nowMs).Scan(&shaRaw, &fp.StorageKey, &fp.ContentType, &fp.SizeBytes, &fp.ExpiresAtMs, &fp.CreatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.MediaObjectRecord{}, false, nil
+	}
+	if err != nil {
+		return store.MediaObjectRecord{}, false, err
+	}
+
+	updFP := fmt.Sprintf(
+		`UPDATE media_fingerprints SET expires_at_ms = %s WHERE sha256 = %s AND expires_at_ms < %s`,
+		a.p(1), a.p(2), a.p(3),
+	)
+	if _, err := tx.ExecContext(ctx, updFP, obj.ExpiresAtMs, sha[:], obj.ExpiresAtMs); err != nil {
+		return store.MediaObjectRecord{}, false, err
+	}
+
+	obj.StorageKey = fp.StorageKey
+	obj.ContentType = fp.ContentType
+	obj.SizeBytes = fp.SizeBytes
+	obj.UploadState = "committed"
+
+	ins := fmt.Sprintf(
+		`INSERT INTO media_objects (object_id, channel_id, storage_key, content_type, size_bytes, upload_state, uploader_leaf, expires_at_ms, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7), a.p(8), a.p(9),
+	)
+	if _, err := tx.ExecContext(ctx, ins, obj.ObjectID[:], obj.ChannelID[:], obj.StorageKey, obj.ContentType, obj.SizeBytes, obj.UploadState, nullableBytes(obj.UploaderLeaf), obj.ExpiresAtMs, obj.CreatedAtMs); err != nil {
+		return store.MediaObjectRecord{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return store.MediaObjectRecord{}, false, err
+	}
+	return obj, true, nil
 }
 
 func (a *Adapter) DeleteExpiredMediaObjects(ctx context.Context, nowMs int64) ([]store.MediaObjectRecord, error) {
@@ -1308,6 +1442,9 @@ func (a *Adapter) PutMediaFingerprint(ctx context.Context, fp store.MediaFingerp
 		`INSERT INTO media_fingerprints (sha256, storage_key, content_type, size_bytes, expires_at_ms, created_at_ms)
 		 VALUES (%s, %s, %s, %s, %s, %s)
 		 ON CONFLICT (sha256) DO UPDATE SET
+		   storage_key = CASE WHEN media_fingerprints.expires_at_ms > 0 AND media_fingerprints.expires_at_ms <= EXCLUDED.created_at_ms THEN EXCLUDED.storage_key ELSE media_fingerprints.storage_key END,
+		   content_type = CASE WHEN media_fingerprints.expires_at_ms > 0 AND media_fingerprints.expires_at_ms <= EXCLUDED.created_at_ms THEN EXCLUDED.content_type ELSE media_fingerprints.content_type END,
+		   size_bytes = CASE WHEN media_fingerprints.expires_at_ms > 0 AND media_fingerprints.expires_at_ms <= EXCLUDED.created_at_ms THEN EXCLUDED.size_bytes ELSE media_fingerprints.size_bytes END,
 		   expires_at_ms = CASE WHEN EXCLUDED.expires_at_ms > media_fingerprints.expires_at_ms THEN EXCLUDED.expires_at_ms ELSE media_fingerprints.expires_at_ms END`,
 		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6),
 	)
@@ -1362,10 +1499,10 @@ func (a *Adapter) CountActiveMediaByStorageKey(ctx context.Context, storageKey s
 	return objCount + fpCount, nil
 }
 
-func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64) (uint64, []store.MemberRecord, []store.DeltaRecord, error) {
+func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, viewerLeaf []byte, sinceSeq uint64, limit int) (uint64, bool, []store.MemberRecord, []store.DeltaRecord, error) {
 	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -1377,47 +1514,50 @@ func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, view
 	)
 	err = tx.QueryRowContext(ctx, memQuery, channelID[:], viewerLeaf).Scan(&joinedSeq, &state)
 	if errors.Is(err, sql.ErrNoRows) || state != store.MemberStateActive {
-		return 0, nil, nil, store.ErrNotFound
+		return 0, false, nil, nil, store.ErrNotFound
 	}
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
 
 	var atSeq int64
 	seqQuery := fmt.Sprintf(`SELECT next_seq FROM channels WHERE channel_id = %s`, a.p(1))
 	if err := tx.QueryRowContext(ctx, seqQuery, channelID[:]).Scan(&atSeq); err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
 
 	allMembersQuery := fmt.Sprintf(
 		`SELECT channel_id, leaf_pub, root_pub, role, joined_seq, state
-		 FROM channel_members WHERE channel_id = %s AND state = %s
+		 FROM channel_members WHERE channel_id = %s AND state IN (%s, %s)
 		 ORDER BY joined_seq ASC`,
-		a.p(1), a.p(2),
+		a.p(1), a.p(2), a.p(3),
 	)
-	mRows, err := tx.QueryContext(ctx, allMembersQuery, channelID[:], store.MemberStateActive)
+	mRows, err := tx.QueryContext(ctx, allMembersQuery, channelID[:], store.MemberStateActive, store.MemberStateShadowFrozen)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
 	var members []store.MemberRecord
 	for mRows.Next() {
 		rec, err := scanMember(mRows)
 		if err != nil {
 			_ = mRows.Close()
-			return 0, nil, nil, err
+			return 0, false, nil, nil, err
 		}
 		members = append(members, rec)
 	}
 	if err := mRows.Close(); err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
 	if err := mRows.Err(); err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
 
 	floor := int64(sinceSeq)
 	if joinedSeq > floor {
 		floor = joinedSeq
+	}
+	if limit <= 0 {
+		limit = 200
 	}
 
 	deltaQuery := fmt.Sprintf(
@@ -1425,12 +1565,13 @@ func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, view
 		 FROM buffered_deltas
 		 WHERE channel_id = %s AND channel_seq > %s AND channel_seq <= %s
 		   AND (target_leaf IS NULL OR target_leaf = %s)
-		 ORDER BY channel_seq ASC`,
-		a.p(1), a.p(2), a.p(3), a.p(4),
+		 ORDER BY channel_seq ASC
+		 LIMIT %s`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5),
 	)
-	dRows, err := tx.QueryContext(ctx, deltaQuery, channelID[:], floor, atSeq, viewerLeaf)
+	dRows, err := tx.QueryContext(ctx, deltaQuery, channelID[:], floor, atSeq, viewerLeaf, limit+1)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
 	var deltas []store.DeltaRecord
 	for dRows.Next() {
@@ -1439,19 +1580,23 @@ func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, view
 		var seq int64
 		if err := dRows.Scan(&chRaw, &seq, &rec.ServerTimeMs, &rec.TargetLeaf, &rec.SealedBytes, &rec.ExpiresAtMs); err != nil {
 			_ = dRows.Close()
-			return 0, nil, nil, err
+			return 0, false, nil, nil, err
 		}
 		rec.ChannelID = toID(chRaw)
 		rec.ChannelSeq = uint64(seq)
 		deltas = append(deltas, rec)
 	}
 	if err := dRows.Close(); err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
 	if err := dRows.Err(); err != nil {
-		return 0, nil, nil, err
+		return 0, false, nil, nil, err
 	}
-	return uint64(atSeq), members, deltas, nil
+	hasMore := len(deltas) > limit
+	if hasMore {
+		deltas = deltas[:limit]
+	}
+	return uint64(atSeq), hasMore, members, deltas, nil
 }
 
 func (a *Adapter) DeleteExpiredDeltas(ctx context.Context, nowMs int64) (int64, error) {

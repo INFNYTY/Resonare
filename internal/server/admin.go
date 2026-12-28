@@ -1,9 +1,11 @@
 package server
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"path"
@@ -43,8 +45,9 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		got := extractAdminToken(r)
-		if len(got) != len(s.cfg.AdminToken) ||
-			subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.AdminToken)) != 1 {
+		gotSum := sha256.Sum256([]byte(got))
+		wantSum := sha256.Sum256([]byte(s.cfg.AdminToken))
+		if subtle.ConstantTimeCompare(gotSum[:], wantSum[:]) != 1 {
 			writeAdminErr(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -195,18 +198,19 @@ func (s *Server) handleAdminGetPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminPutPolicy(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, DefaultMaxAdminBodyBytes)
 	cur, err := s.cfg.Store.GetPolicy(r.Context())
 	if err != nil {
 		writeAdminErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	var req struct {
-		AllowDME2EE             bool  `json:"allowDME2EE"`
-		RequireBotDeclaration   bool  `json:"requireBotDeclaration"`
-		AllowPublicCreate       bool  `json:"allowPublicCreate"`
-		AllowPrivateCreate      *bool `json:"allowPrivateCreate"`
-		BufferRetentionSec      int64 `json:"bufferRetentionSec"`
-		MediaRetentionSec       int64 `json:"mediaRetentionSec"`
+		AllowDME2EE             *bool  `json:"allowDME2EE"`
+		RequireBotDeclaration   *bool  `json:"requireBotDeclaration"`
+		AllowPublicCreate       *bool  `json:"allowPublicCreate"`
+		AllowPrivateCreate      *bool  `json:"allowPrivateCreate"`
+		BufferRetentionSec      *int64 `json:"bufferRetentionSec"`
+		MediaRetentionSec       *int64 `json:"mediaRetentionSec"`
 		MaxLeavesPerRoot        *int64 `json:"maxLeavesPerRoot"`
 		MaxChannelsPerRoot      *int64 `json:"maxChannelsPerRoot"`
 		MaxPersonalPerLeaf      *int64 `json:"maxPersonalPerLeaf"`
@@ -217,35 +221,74 @@ func (s *Server) handleAdminPutPolicy(w http.ResponseWriter, r *http.Request) {
 		writeAdminErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.BufferRetentionSec <= 0 {
-		req.BufferRetentionSec = int64(s.cfg.BufferRetention.Seconds())
+	allowDM := cur.AllowDME2EE
+	if req.AllowDME2EE != nil {
+		allowDM = *req.AllowDME2EE
+	}
+	requireBot := cur.RequireBotDeclaration
+	if req.RequireBotDeclaration != nil {
+		requireBot = *req.RequireBotDeclaration
+	}
+	allowPub := cur.AllowPublicCreate
+	if req.AllowPublicCreate != nil {
+		allowPub = *req.AllowPublicCreate
 	}
 	allowPrivate := cur.AllowPrivateCreate
 	if req.AllowPrivateCreate != nil {
 		allowPrivate = *req.AllowPrivateCreate
 	}
-	mediaRet := req.MediaRetentionSec
-	if mediaRet <= 0 {
-		if cur.MediaRetentionSec > 0 {
-			mediaRet = cur.MediaRetentionSec
-		} else {
-			mediaRet = int64(s.cfg.MediaRetention.Seconds())
+	bufRet := cur.BufferRetentionSec
+	if req.BufferRetentionSec != nil {
+		if *req.BufferRetentionSec <= 0 {
+			writeAdminErr(w, http.StatusBadRequest, "bufferRetentionSec must be positive")
+			return
 		}
+		bufRet = *req.BufferRetentionSec
+	}
+	if bufRet <= 0 {
+		bufRet = int64(s.cfg.BufferRetention.Seconds())
+	}
+	mediaRet := cur.MediaRetentionSec
+	if req.MediaRetentionSec != nil {
+		if *req.MediaRetentionSec <= 0 {
+			writeAdminErr(w, http.StatusBadRequest, "mediaRetentionSec must be positive")
+			return
+		}
+		mediaRet = *req.MediaRetentionSec
+	}
+	if mediaRet <= 0 {
+		mediaRet = int64(s.cfg.MediaRetention.Seconds())
 	}
 	maxLeaves := cur.MaxLeavesPerRoot
-	if req.MaxLeavesPerRoot != nil && *req.MaxLeavesPerRoot >= 0 {
+	if req.MaxLeavesPerRoot != nil {
+		if *req.MaxLeavesPerRoot < 0 {
+			writeAdminErr(w, http.StatusBadRequest, "maxLeavesPerRoot must be non-negative")
+			return
+		}
 		maxLeaves = *req.MaxLeavesPerRoot
 	}
 	maxChannels := cur.MaxChannelsPerRoot
-	if req.MaxChannelsPerRoot != nil && *req.MaxChannelsPerRoot >= 0 {
+	if req.MaxChannelsPerRoot != nil {
+		if *req.MaxChannelsPerRoot < 0 {
+			writeAdminErr(w, http.StatusBadRequest, "maxChannelsPerRoot must be non-negative")
+			return
+		}
 		maxChannels = *req.MaxChannelsPerRoot
 	}
 	maxPersonal := cur.MaxPersonalPerLeaf
-	if req.MaxPersonalPerLeaf != nil && *req.MaxPersonalPerLeaf >= 0 {
+	if req.MaxPersonalPerLeaf != nil {
+		if *req.MaxPersonalPerLeaf < 0 {
+			writeAdminErr(w, http.StatusBadRequest, "maxPersonalPerLeaf must be non-negative")
+			return
+		}
 		maxPersonal = *req.MaxPersonalPerLeaf
 	}
 	maxMedia := cur.MaxMediaBytes
-	if req.MaxMediaBytes != nil && *req.MaxMediaBytes > 0 {
+	if req.MaxMediaBytes != nil {
+		if *req.MaxMediaBytes <= 0 {
+			writeAdminErr(w, http.StatusBadRequest, "maxMediaBytes must be positive")
+			return
+		}
 		maxMedia = *req.MaxMediaBytes
 	}
 	if maxMedia <= 0 {
@@ -255,7 +298,11 @@ func (s *Server) handleAdminPutPolicy(w http.ResponseWriter, r *http.Request) {
 		maxMedia = mediaMaxBytesCeiling()
 	}
 	chRate := cur.MaxChannelCreatePerHour
-	if req.MaxChannelCreatePerHour != nil && *req.MaxChannelCreatePerHour >= 0 {
+	if req.MaxChannelCreatePerHour != nil {
+		if *req.MaxChannelCreatePerHour < 0 {
+			writeAdminErr(w, http.StatusBadRequest, "maxChannelCreatePerHour must be non-negative")
+			return
+		}
 		chRate = *req.MaxChannelCreatePerHour
 	}
 
@@ -263,11 +310,11 @@ func (s *Server) handleAdminPutPolicy(w http.ResponseWriter, r *http.Request) {
 	nowMs := s.cfg.Clock().UnixMilli()
 	payload := protocol.ServerPolicyPayload{
 		Version:                 nextVersion,
-		AllowDME2EE:             req.AllowDME2EE,
-		RequireBotDeclaration:   req.RequireBotDeclaration,
-		AllowPublicCreate:       req.AllowPublicCreate,
+		AllowDME2EE:             allowDM,
+		RequireBotDeclaration:   requireBot,
+		AllowPublicCreate:       allowPub,
 		AllowPrivateCreate:      allowPrivate,
-		BufferRetentionSec:      req.BufferRetentionSec,
+		BufferRetentionSec:      bufRet,
 		MediaRetentionSec:       mediaRet,
 		MaxLeavesPerRoot:        maxLeaves,
 		MaxChannelsPerRoot:      maxChannels,
@@ -325,6 +372,7 @@ func (s *Server) handleAdminListInvites(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, DefaultMaxAdminBodyBytes)
 	var req struct {
 		MaxUses     int64  `json:"maxUses"`
 		TTLHours    int64  `json:"ttlHours"`
@@ -339,6 +387,9 @@ func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request)
 	}
 	ttl := DefaultInviteTTL
 	if req.TTLHours > 0 {
+		if req.TTLHours > MaxInviteTTLHours {
+			req.TTLHours = MaxInviteTTLHours
+		}
 		ttl = time.Duration(req.TTLHours) * time.Hour
 	}
 	code, rec, err := s.CreateInvite(r.Context(), req.MaxUses, ttl, req.AddressHint)
@@ -358,6 +409,7 @@ func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminRevokeInvite(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, DefaultMaxAdminBodyBytes)
 	var req struct {
 		InviteID string `json:"inviteId"`
 	}
@@ -373,7 +425,11 @@ func (s *Server) handleAdminRevokeInvite(w http.ResponseWriter, r *http.Request)
 	var id [16]byte
 	copy(id[:], raw)
 	if err := s.RevokeInvite(r.Context(), id); err != nil {
-		writeAdminErr(w, http.StatusNotFound, err.Error())
+		if errors.Is(err, store.ErrNotFound) {
+			writeAdminErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeAdminErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.appendAudit(r, "invite.revoke", req.InviteID, nil)
@@ -435,6 +491,7 @@ func (s *Server) handleAdminListIdentities(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleAdminRevokeRoot(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, DefaultMaxAdminBodyBytes)
 	var req struct {
 		RootPub string `json:"rootPub"`
 	}
@@ -448,7 +505,11 @@ func (s *Server) handleAdminRevokeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.RevokeRoot(r.Context(), raw); err != nil {
-		writeAdminErr(w, http.StatusNotFound, err.Error())
+		if errors.Is(err, store.ErrNotFound) {
+			writeAdminErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeAdminErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.appendAudit(r, "root.revoke", req.RootPub, nil)
@@ -551,7 +612,8 @@ func (s *Server) handleAdminUI(w http.ResponseWriter, r *http.Request) {
 	if rel == "" {
 		rel = "index.html"
 	}
-	if _, err := fs.Stat(s.cfg.AdminUI, rel); err != nil {
+	info, err := fs.Stat(s.cfg.AdminUI, rel)
+	if err != nil || info.IsDir() {
 		if _, idxErr := fs.Stat(s.cfg.AdminUI, "index.html"); idxErr != nil {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte("admin ui not built"))
@@ -564,6 +626,7 @@ func (s *Server) handleAdminUI(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	switch {
 	case strings.HasSuffix(rel, ".html"):
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

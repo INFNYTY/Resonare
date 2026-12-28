@@ -43,6 +43,7 @@ type ChannelRow struct {
 	Title      string
 	LeafPub    []byte
 	LastSeq    uint64
+	SyncedSeq  uint64
 }
 
 type MessageRow struct {
@@ -141,7 +142,16 @@ func (s *localStore) migrate(ctx context.Context) error {
 			title TEXT NOT NULL,
 			leaf_pub BLOB NOT NULL REFERENCES leaf_identities(leaf_pub),
 			last_seq INTEGER NOT NULL DEFAULT 0,
+			synced_seq INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (server_id, channel_id)
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS dm_media_keys (
+			server_id TEXT NOT NULL,
+			channel_id BLOB NOT NULL,
+			object_id BLOB NOT NULL,
+			sealed_key BLOB NOT NULL,
+			content_type TEXT NOT NULL,
+			PRIMARY KEY (server_id, channel_id, object_id)
 		) STRICT`,
 		`CREATE TABLE IF NOT EXISTS messages (
 			server_id TEXT NOT NULL,
@@ -244,6 +254,7 @@ func (s *localStore) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE channels ADD COLUMN synced_seq INTEGER NOT NULL DEFAULT 0`)
 	return nil
 }
 
@@ -411,16 +422,17 @@ func (s *localStore) listServers(ctx context.Context) ([]ServerRow, error) {
 func (s *localStore) upsertChannel(ctx context.Context, ch ChannelRow) error {
 	_, err := s.db.ExecContext(
 		ctx,
-		`INSERT INTO channels (server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO channels (server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq, synced_seq)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (server_id, channel_id) DO UPDATE SET
 		   host_server = EXCLUDED.host_server,
 		   slug = EXCLUDED.slug,
 		   kind = EXCLUDED.kind,
 		   title = EXCLUDED.title,
 		   leaf_pub = EXCLUDED.leaf_pub,
-		   last_seq = MAX(channels.last_seq, EXCLUDED.last_seq)`,
-		ch.ServerID, ch.ChannelID[:], ch.HostServer, ch.Slug, ch.Kind, ch.Title, ch.LeafPub, int64(ch.LastSeq),
+		   last_seq = MAX(channels.last_seq, EXCLUDED.last_seq),
+		   synced_seq = MAX(channels.synced_seq, EXCLUDED.synced_seq)`,
+		ch.ServerID, ch.ChannelID[:], ch.HostServer, ch.Slug, ch.Kind, ch.Title, ch.LeafPub, int64(ch.LastSeq), int64(ch.SyncedSeq),
 	)
 	return err
 }
@@ -428,18 +440,19 @@ func (s *localStore) upsertChannel(ctx context.Context, ch ChannelRow) error {
 func (s *localStore) getChannel(ctx context.Context, serverID string, channelID [16]byte) (ChannelRow, error) {
 	var ch ChannelRow
 	var rawID []byte
-	var lastSeq int64
+	var lastSeq, syncedSeq int64
 	err := s.db.QueryRowContext(
 		ctx,
-		`SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq
+		`SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq, synced_seq
 		 FROM channels WHERE server_id = ? AND channel_id = ?`,
 		serverID, channelID[:],
-	).Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &lastSeq)
+	).Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &lastSeq, &syncedSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ch, ErrNotFound
 	}
 	copy(ch.ChannelID[:], rawID)
 	ch.LastSeq = uint64(lastSeq)
+	ch.SyncedSeq = uint64(syncedSeq)
 	return ch, err
 }
 
@@ -447,9 +460,9 @@ func (s *localStore) listChannels(ctx context.Context, serverID string) ([]Chann
 	var rows *sql.Rows
 	var err error
 	if serverID == "" {
-		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq FROM channels ORDER BY slug ASC`)
+		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq, synced_seq FROM channels ORDER BY slug ASC`)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq FROM channels WHERE server_id = ? ORDER BY slug ASC`, serverID)
+		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq, synced_seq FROM channels WHERE server_id = ? ORDER BY slug ASC`, serverID)
 	}
 	if err != nil {
 		return nil, err
@@ -459,12 +472,13 @@ func (s *localStore) listChannels(ctx context.Context, serverID string) ([]Chann
 	for rows.Next() {
 		var ch ChannelRow
 		var rawID []byte
-		var lastSeq int64
-		if err := rows.Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &lastSeq); err != nil {
+		var lastSeq, syncedSeq int64
+		if err := rows.Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &lastSeq, &syncedSeq); err != nil {
 			return nil, err
 		}
 		copy(ch.ChannelID[:], rawID)
 		ch.LastSeq = uint64(lastSeq)
+		ch.SyncedSeq = uint64(syncedSeq)
 		out = append(out, ch)
 	}
 	return out, rows.Err()
@@ -473,10 +487,46 @@ func (s *localStore) listChannels(ctx context.Context, serverID string) ([]Chann
 func (s *localStore) updateChannelSeq(ctx context.Context, serverID string, channelID [16]byte, seq uint64) error {
 	_, err := s.db.ExecContext(
 		ctx,
-		`UPDATE channels SET last_seq = MAX(last_seq, ?) WHERE server_id = ? AND channel_id = ?`,
-		int64(seq), serverID, channelID[:],
+		`UPDATE channels SET last_seq = MAX(last_seq, ?), synced_seq = MAX(synced_seq, ?) WHERE server_id = ? AND channel_id = ?`,
+		int64(seq), int64(seq), serverID, channelID[:],
 	)
 	return err
+}
+
+func (s *localStore) updateChannelMaxSeq(ctx context.Context, serverID string, channelID [16]byte, seq uint64) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`UPDATE channels SET last_seq = MAX(last_seq, ?), synced_seq = CASE WHEN synced_seq + 1 = ? THEN ? ELSE synced_seq END WHERE server_id = ? AND channel_id = ?`,
+		int64(seq), int64(seq), int64(seq), serverID, channelID[:],
+	)
+	return err
+}
+
+func (s *localStore) upsertDMMediaKey(ctx context.Context, serverID string, channelID, objectID [16]byte, sealedKey []byte, contentType string) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO dm_media_keys (server_id, channel_id, object_id, sealed_key, content_type)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (server_id, channel_id, object_id) DO UPDATE SET
+		   sealed_key = EXCLUDED.sealed_key,
+		   content_type = EXCLUDED.content_type`,
+		serverID, channelID[:], objectID[:], sealedKey, contentType,
+	)
+	return err
+}
+
+func (s *localStore) getDMMediaKey(ctx context.Context, serverID string, channelID, objectID [16]byte) ([]byte, string, error) {
+	var sealed []byte
+	var ct string
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT sealed_key, content_type FROM dm_media_keys WHERE server_id = ? AND channel_id = ? AND object_id = ?`,
+		serverID, channelID[:], objectID[:],
+	).Scan(&sealed, &ct)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", ErrNotFound
+	}
+	return sealed, ct, err
 }
 
 func (s *localStore) insertMessageDedup(ctx context.Context, m MessageRow) (bool, error) {
@@ -498,7 +548,7 @@ func (s *localStore) insertMessageDedup(ctx context.Context, m MessageRow) (bool
 	if err != nil {
 		return false, err
 	}
-	if err := s.updateChannelSeq(ctx, m.ServerID, m.ChannelID, m.ChannelSeq); err != nil {
+	if err := s.updateChannelMaxSeq(ctx, m.ServerID, m.ChannelID, m.ChannelSeq); err != nil {
 		return false, err
 	}
 	return n > 0, nil
@@ -569,6 +619,20 @@ func (s *localStore) listAllMessages(ctx context.Context) ([]MessageRow, error) 
 }
 
 func (s *localStore) upsertDMKey(ctx context.Context, row DMKeyRow) error {
+	if row.State == "destroyed" {
+		_, err := s.db.ExecContext(
+			ctx,
+			`INSERT INTO dm_keys (server_id, channel_id, sealed_key, peer_leaf, peer_agree_pub, state)
+			 VALUES (?, ?, NULL, ?, ?, ?)
+			 ON CONFLICT (server_id, channel_id) DO UPDATE SET
+			   sealed_key = NULL,
+			   peer_leaf = EXCLUDED.peer_leaf,
+			   peer_agree_pub = COALESCE(EXCLUDED.peer_agree_pub, dm_keys.peer_agree_pub),
+			   state = EXCLUDED.state`,
+			row.ServerID, row.ChannelID[:], row.PeerLeaf, row.PeerAgreePub, row.State,
+		)
+		return err
+	}
 	_, err := s.db.ExecContext(
 		ctx,
 		`INSERT INTO dm_keys (server_id, channel_id, sealed_key, peer_leaf, peer_agree_pub, state)
@@ -603,6 +667,30 @@ func (s *localStore) clearDMKeySecret(ctx context.Context, serverID string, chan
 	_, err := s.db.ExecContext(
 		ctx,
 		`UPDATE dm_keys SET sealed_key = NULL, state = ? WHERE server_id = ? AND channel_id = ?`,
+		state, serverID, channelID[:],
+	)
+	if err != nil {
+		return err
+	}
+	if state == "destroyed" {
+		_, _ = s.db.ExecContext(
+			ctx,
+			`DELETE FROM dm_media_keys WHERE server_id = ? AND channel_id = ?`,
+			serverID, channelID[:],
+		)
+		_, _ = s.db.ExecContext(
+			ctx,
+			`UPDATE messages SET text = '', raw_signed = X'' WHERE server_id = ? AND channel_id = ?`,
+			serverID, channelID[:],
+		)
+	}
+	return nil
+}
+
+func (s *localStore) updateDMKeyState(ctx context.Context, serverID string, channelID [16]byte, state string) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`UPDATE dm_keys SET state = ? WHERE server_id = ? AND channel_id = ?`,
 		state, serverID, channelID[:],
 	)
 	return err

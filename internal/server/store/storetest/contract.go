@@ -200,7 +200,7 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 			t.Fatalf("append d3: %v", err)
 		}
 
-		atSeq, members, deltasB, err := s.ReadSyncSnapshot(ctx, chID, leafB, 0)
+		atSeq, _, members, deltasB, err := s.ReadSyncSnapshot(ctx, chID, leafB, 0, 200)
 		if err != nil {
 			t.Fatalf("sync B: %v", err)
 		}
@@ -208,7 +208,7 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 			t.Fatalf("unexpected sync B: atSeq=%d members=%d deltas=%+v", atSeq, len(members), deltasB)
 		}
 
-		_, _, deltasA, err := s.ReadSyncSnapshot(ctx, chID, leafA, 0)
+		_, _, _, deltasA, err := s.ReadSyncSnapshot(ctx, chID, leafA, 0, 200)
 		if err != nil || len(deltasA) != 3 {
 			t.Fatalf("expected 3 deltas for A, got %d (%v)", len(deltasA), err)
 		}
@@ -216,7 +216,7 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 		if n, err := s.DeleteExpiredDeltas(ctx, 1500); err != nil || n != 1 {
 			t.Fatalf("expected 1 expired delta deleted, got %d (%v)", n, err)
 		}
-		_, _, deltasAAfter, err := s.ReadSyncSnapshot(ctx, chID, leafA, 0)
+		_, _, _, deltasAAfter, err := s.ReadSyncSnapshot(ctx, chID, leafA, 0, 200)
 		if err != nil || len(deltasAAfter) != 2 || deltasAAfter[0].ChannelSeq != 2 {
 			t.Fatalf("expected seq gap [2,3] after purge, got %+v (%v)", deltasAAfter, err)
 		}
@@ -224,7 +224,7 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 		if err := s.LeaveChannel(ctx, chID, leafB); err != nil {
 			t.Fatalf("leave B: %v", err)
 		}
-		if _, _, _, err := s.ReadSyncSnapshot(ctx, chID, leafB, 0); !errors.Is(err, store.ErrNotFound) {
+		if _, _, _, _, err := s.ReadSyncSnapshot(ctx, chID, leafB, 0, 200); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound after leaving, got %v", err)
 		}
 		if err := s.LeaveChannel(ctx, chID, leafA); !errors.Is(err, store.ErrCannotLeaveAsOwner) {
@@ -314,7 +314,7 @@ func RunContract(t *testing.T, open func(t *testing.T) store.Store) {
 		if _, err := s.RetractDelta(ctx, chID, [16]byte{55}, ownerLeaf, 16, 9000, func(seq uint64) ([]byte, error) { return []byte("retract-notice"), nil }); err != nil {
 			t.Fatalf("retract: %v", err)
 		}
-		_, _, deltas, _ := s.ReadSyncSnapshot(ctx, chID, ownerLeaf, 0)
+		_, _, _, deltas, _ := s.ReadSyncSnapshot(ctx, chID, ownerLeaf, 0, 200)
 		if len(deltas) != 1 || string(deltas[0].SealedBytes) != "retract-notice" {
 			t.Fatalf("expected original deleted and notice kept, got %+v", deltas)
 		}

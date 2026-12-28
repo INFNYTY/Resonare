@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/INFNYTY/resonare/internal/server/media"
 	"github.com/INFNYTY/resonare/pkg/protocol"
+	"golang.org/x/crypto/hkdf"
 )
 
 type mediaTicket struct {
@@ -49,18 +51,70 @@ func (l *channelRateLimiter) Allow(rootPub []byte, maxPerHour int64, nowMs int64
 		}
 	}
 	if int64(len(kept)) >= maxPerHour {
-		l.history[key] = kept
+		if len(kept) == 0 {
+			delete(l.history, key)
+		} else {
+			l.history[key] = kept
+		}
 		return false
 	}
 	l.history[key] = append(kept, nowMs)
 	return true
 }
 
-func (s *Server) ticketSecret() []byte {
-	if len(s.cfg.MasterKey) > 0 {
-		return s.cfg.MasterKey
+func (l *channelRateLimiter) Refund(rootPub []byte) {
+	key := hex.EncodeToString(rootPub)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	prev := l.history[key]
+	if len(prev) <= 1 {
+		delete(l.history, key)
+		return
 	}
-	return s.cfg.ServerPrivKey[:32]
+	l.history[key] = prev[:len(prev)-1]
+}
+
+func (l *channelRateLimiter) Prune(nowMs int64) {
+	cutoff := nowMs - 3600*1000
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for k, prev := range l.history {
+		kept := prev[:0]
+		for _, ts := range prev {
+			if ts > cutoff {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(l.history, k)
+		} else {
+			l.history[k] = kept
+		}
+	}
+}
+
+func (s *Server) ticketSecret() []byte {
+	ikm := s.cfg.MasterKey
+	if len(ikm) == 0 {
+		ikm = s.cfg.ServerPrivKey[:32]
+	}
+	rdr := hkdf.New(sha256.New, ikm, nil, []byte(MediaTicketHKDFInfo))
+	out := make([]byte, 32)
+	_, _ = io.ReadFull(rdr, out)
+	return out
+}
+
+func isSafeInlineImageMIME(ct string) bool {
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(mt) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) signMediaTicket(t mediaTicket) (string, string, error) {
@@ -134,6 +188,15 @@ func (s *Server) handleMediaBlobPut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "media exceeds size limit", http.StatusRequestEntityTooLarge)
 		return
 	}
+	updated, err := s.cfg.Store.UpdateMediaObjectByKey(r.Context(), t.StorageKey, int64(len(data)), "uploaded")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !updated {
+		http.Error(w, "upload ticket already used or expired", http.StatusConflict)
+		return
+	}
 	ct := t.ContentType
 	if ct == "" {
 		ct = r.Header.Get("Content-Type")
@@ -165,10 +228,12 @@ func (s *Server) handleMediaBlobGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if t.ContentType != "" {
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if isSafeInlineImageMIME(t.ContentType) {
 		w.Header().Set("Content-Type", t.ContentType)
 	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment")
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

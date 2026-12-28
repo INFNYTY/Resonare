@@ -14,6 +14,7 @@ type Sweeper struct {
 	media     media.BlobStore
 	hub       *Hub
 	bridge    *SyncBridgeHub
+	chRate    *channelRateLimiter
 	clock     func() time.Time
 	interval  time.Duration
 }
@@ -78,6 +79,9 @@ func (sw *Sweeper) SweepOnce(ctx context.Context) (int64, int64, error) {
 	}
 	if sw.bridge != nil {
 		sw.bridge.PurgeExpired(nowMs)
+	}
+	if sw.chRate != nil {
+		sw.chRate.Prune(nowMs)
 	}
 	return deltas, deletedMedia, nil
 }

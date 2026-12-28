@@ -14,6 +14,11 @@ import (
 	"github.com/google/uuid"
 )
 
+type bridgeRecvResult struct {
+	inserted int
+	err      error
+}
+
 type providerOfferState struct {
 	offerID     [16]byte
 	channelID   [16]byte
@@ -26,7 +31,7 @@ type receiverOfferState struct {
 	channelID    [16]byte
 	providerLeaf []byte
 	sharedKey    []byte
-	done         chan int
+	done         chan bridgeRecvResult
 }
 
 type bridgeManager struct {
@@ -97,7 +102,13 @@ func (s *Service) IssueSyncOffer(ctx context.Context, serverID string, channelID
 		return nil, [16]byte{}, err
 	}
 
+	nowMs := s.clock().UnixMilli()
 	s.bridges.mu.Lock()
+	for id, st := range s.bridges.providers {
+		if st.expiresAtMs > 0 && nowMs >= st.expiresAtMs {
+			delete(s.bridges.providers, id)
+		}
+	}
 	s.bridges.providers[offerID] = &providerOfferState{
 		offerID:     offerID,
 		channelID:   channelID,
@@ -138,6 +149,9 @@ func (s *Service) handleBridgeOpened(serverID string, ev protocol.SyncBridgeOpen
 	}
 	s.bridges.mu.Unlock()
 	if !ok {
+		return
+	}
+	if state.expiresAtMs > 0 && s.clock().UnixMilli() >= state.expiresAtMs {
 		return
 	}
 
@@ -209,7 +223,7 @@ func (s *Service) AcceptSyncOffer(ctx context.Context, serverID string, receiver
 	if err != nil {
 		return 0, err
 	}
-	done := make(chan int, 1)
+	done := make(chan bridgeRecvResult, 1)
 	s.bridges.mu.Lock()
 	s.bridges.receivers[offer.OfferID] = &receiverOfferState{
 		offerID:      offer.OfferID,
@@ -226,20 +240,30 @@ func (s *Service) AcceptSyncOffer(ctx context.Context, serverID string, receiver
 		ReceiverEphPub: ephPriv.PublicKey().Bytes(),
 	}, nil); err != nil {
 		s.bridges.mu.Lock()
-		delete(s.bridges.receivers, offer.OfferID)
+		_, removed := s.bridges.receivers[offer.OfferID]
+		if removed {
+			delete(s.bridges.receivers, offer.OfferID)
+		}
 		s.bridges.mu.Unlock()
-		crypto.Zeroize(sharedKey)
+		if removed {
+			crypto.Zeroize(sharedKey)
+		}
 		return 0, err
 	}
 
 	select {
-	case n := <-done:
-		return n, nil
+	case res := <-done:
+		return res.inserted, res.err
 	case <-ctx.Done():
 		s.bridges.mu.Lock()
-		delete(s.bridges.receivers, offer.OfferID)
+		_, removed := s.bridges.receivers[offer.OfferID]
+		if removed {
+			delete(s.bridges.receivers, offer.OfferID)
+		}
 		s.bridges.mu.Unlock()
-		crypto.Zeroize(sharedKey)
+		if removed {
+			crypto.Zeroize(sharedKey)
+		}
 		return 0, ctx.Err()
 	}
 }
@@ -258,12 +282,12 @@ func (s *Service) handleBridgeData(serverID string, ev protocol.SyncBridgeDataEv
 
 	plain, err := crypto.OpenXChaCha(state.sharedKey, ev.Ciphertext, ev.OfferID[:])
 	if err != nil {
-		state.done <- 0
+		state.done <- bridgeRecvResult{err: err}
 		return
 	}
 	var deltas []protocol.DeltaFrame
 	if err := protocol.UnmarshalCBOR(plain, &deltas); err != nil {
-		state.done <- 0
+		state.done <- bridgeRecvResult{err: err}
 		return
 	}
 	inserted := 0
@@ -276,5 +300,5 @@ func (s *Service) handleBridgeData(serverID string, ev protocol.SyncBridgeDataEv
 			inserted++
 		}
 	}
-	state.done <- inserted
+	state.done <- bridgeRecvResult{inserted: inserted}
 }

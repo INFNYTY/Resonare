@@ -35,6 +35,15 @@ func (b *SyncBridgeHub) Register(offerID, channelID [16]byte, providerLeaf, prov
 	if _, exists := b.sessions[offerID]; exists {
 		return false
 	}
+	count := 0
+	for _, s := range b.sessions {
+		if bytes.Equal(s.providerRoot, providerRoot) {
+			count++
+		}
+	}
+	if count >= MaxSyncOffersPerRoot {
+		return false
+	}
 	b.sessions[offerID] = &bridgeSession{
 		offerID:      offerID,
 		channelID:    channelID,
@@ -63,11 +72,11 @@ func (b *SyncBridgeHub) Open(offerID [16]byte, receiverLeaf, receiverRoot []byte
 	return s.providerConn, s.channelID, true
 }
 
-func (b *SyncBridgeHub) PeerConn(offerID [16]byte, senderConn uint64) (uint64, bool) {
+func (b *SyncBridgeHub) PeerConn(offerID [16]byte, senderConn uint64, nowMs int64) (uint64, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s, ok := b.sessions[offerID]
-	if !ok || !s.opened {
+	if !ok || !s.opened || (s.expiresAtMs > 0 && nowMs >= s.expiresAtMs) {
 		return 0, false
 	}
 	if senderConn == s.providerConn {
@@ -94,6 +103,31 @@ func (b *SyncBridgeHub) Close(offerID [16]byte, senderConn uint64) (uint64, bool
 		return s.receiverConn, s.opened
 	}
 	return s.providerConn, true
+}
+
+type BridgeDisconnectNotice struct {
+	OfferID  [16]byte
+	PeerConn uint64
+}
+
+func (b *SyncBridgeHub) DisconnectConn(connID uint64) []BridgeDisconnectNotice {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var notify []BridgeDisconnectNotice
+	for id, s := range b.sessions {
+		if s.providerConn == connID {
+			if s.opened && s.receiverConn != 0 {
+				notify = append(notify, BridgeDisconnectNotice{OfferID: id, PeerConn: s.receiverConn})
+			}
+			delete(b.sessions, id)
+		} else if s.receiverConn == connID {
+			if s.providerConn != 0 {
+				notify = append(notify, BridgeDisconnectNotice{OfferID: id, PeerConn: s.providerConn})
+			}
+			delete(b.sessions, id)
+		}
+	}
+	return notify
 }
 
 func (b *SyncBridgeHub) PurgeExpired(nowMs int64) {

@@ -19,6 +19,11 @@ func startRemoteProxyServer(remoteBaseURL string, webFS fs.FS) (string, func(), 
 		return "", nil, err
 	}
 	rp := httputil.NewSingleHostReverseProxy(target)
+	origDirector := rp.Director
+	rp.Director = func(req *http.Request) {
+		origDirector(req)
+		req.Host = target.Host
+	}
 	fileServer := http.FileServer(http.FS(webFS))
 
 	mux := http.NewServeMux()
@@ -66,17 +71,25 @@ func proxyWebSocket(w http.ResponseWriter, r *http.Request, target *url.URL) {
 		RawQuery: r.URL.RawQuery,
 	}
 	ctx := r.Context()
-	upstream, _, err := websocket.Dial(ctx, upstreamURL.String(), nil)
+	var dialOpts *websocket.DialOptions
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		hdr := http.Header{}
+		hdr.Set("Authorization", auth)
+		dialOpts = &websocket.DialOptions{HTTPHeader: hdr}
+	}
+	upstream, _, err := websocket.Dial(ctx, upstreamURL.String(), dialOpts)
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
+	upstream.SetReadLimit(4 * 1024 * 1024)
 	defer func() { _ = upstream.CloseNow() }()
 
 	client, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
+	client.SetReadLimit(4 * 1024 * 1024)
 	defer func() { _ = client.CloseNow() }()
 
 	done := make(chan struct{}, 2)

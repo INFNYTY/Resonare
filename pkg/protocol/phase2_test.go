@@ -16,7 +16,6 @@ func TestContactCardEncodeDecodeAndTamper(t *testing.T) {
 
 	idObj, err := SealSigned(SignKindLeafIdentity, leafPriv, LeafIdentityPayload{
 		FormatVersion: ProtocolVersion,
-		RootPub:       rootPub,
 		LeafPub:       leafPub,
 		AgreementPub:  agr.PublicKey().Bytes(),
 		ServerPub:     srvPub,
@@ -54,6 +53,19 @@ func TestContactCardEncodeDecodeAndTamper(t *testing.T) {
 	}
 	if _, err := DecodeContactCard(encoded, rootPub); !errors.Is(err, ErrInvalidSignature) {
 		t.Fatalf("expected ErrInvalidSignature for wrong server pub, got %v", err)
+	}
+	_, otherPriv, _ := crypto.GenerateSigningKeypair()
+	spoofProf, _ := SealSigned(SignKindProfile, otherPriv, ProfilePayload{
+		Revision:    1,
+		DisplayName: "Spoof",
+		UpdatedAtMs: 2000,
+	})
+	spoofEncoded, err := EncodeContactCard(ContactCard{Identity: cosigned, Profile: spoofProf})
+	if err != nil {
+		t.Fatalf("encode spoof card: %v", err)
+	}
+	if _, err := DecodeContactCard(spoofEncoded, srvPub); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature for mismatched profile signer, got %v", err)
 	}
 }
 

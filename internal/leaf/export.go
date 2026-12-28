@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -107,6 +108,15 @@ type BackupStylePackItem struct {
 	UpdatedMs    int64  `cbor:"ts"`
 }
 
+type BackupStickerItem struct {
+	SHA256      string `cbor:"sha"`
+	ContentType string `cbor:"ct"`
+	Width       int    `cbor:"w"`
+	Height      int    `cbor:"h"`
+	Alt         string `cbor:"alt"`
+	Data        []byte `cbor:"data"`
+}
+
 type BackupPayload struct {
 	Roots      []BackupRootItem      `cbor:"roots"`
 	Leaves     []BackupLeafItem      `cbor:"leaves"`
@@ -118,6 +128,7 @@ type BackupPayload struct {
 	Mutes      [][]byte              `cbor:"mutes"`
 	StylePacks []BackupStylePackItem `cbor:"packs"`
 	SlotPrefs  map[string]string     `cbor:"slots"`
+	Stickers   []BackupStickerItem   `cbor:"stickers,omitempty"`
 }
 
 type BackupImportSummary struct {
@@ -128,6 +139,7 @@ type BackupImportSummary struct {
 	Messages   int `json:"messages"`
 	Contacts   int `json:"contacts"`
 	StylePacks int `json:"stylePacks"`
+	Stickers   int `json:"stickers"`
 }
 
 func (s *Service) ExportEncryptedBackup(ctx context.Context, passphrase string, rootPubFilter []byte) ([]byte, error) {
@@ -316,28 +328,50 @@ func (s *Service) ExportEncryptedBackup(ctx context.Context, passphrase string, 
 		})
 	}
 
-	for _, c := range contactRows {
-		payload.Contacts = append(payload.Contacts, BackupContactItem{
-			LeafPub:       c.LeafPub,
-			ServerPub:     c.ServerPub,
-			DisplayName:   c.DisplayName,
-			CosignedBytes: c.CosignedBytes,
-			ProfileBytes:  c.ProfileBytes,
-			Note:          c.Note,
-			CreatedMs:     c.CreatedMs,
-		})
+	if filterHex == "" {
+		for _, c := range contactRows {
+			payload.Contacts = append(payload.Contacts, BackupContactItem{
+				LeafPub:       c.LeafPub,
+				ServerPub:     c.ServerPub,
+				DisplayName:   c.DisplayName,
+				CosignedBytes: c.CosignedBytes,
+				ProfileBytes:  c.ProfileBytes,
+				Note:          c.Note,
+				CreatedMs:     c.CreatedMs,
+			})
+		}
+		payload.Mutes = mutes
+		for _, p := range packRows {
+			payload.StylePacks = append(payload.StylePacks, BackupStylePackItem{
+				PackID:       p.PackID,
+				Enabled:      p.Enabled,
+				Priority:     p.Priority,
+				ManifestJSON: p.ManifestJSON,
+				UpdatedMs:    p.UpdatedMs,
+			})
+		}
+		payload.SlotPrefs = slotPrefs
+		if favs, fErr := s.store.listFavoriteStickers(ctx); fErr == nil {
+			for _, st := range favs {
+				p, pErr := s.stickerFilePath(st.SHA256)
+				if pErr != nil {
+					continue
+				}
+				rawBlob, rErr := os.ReadFile(p)
+				if rErr != nil || len(rawBlob) == 0 {
+					continue
+				}
+				payload.Stickers = append(payload.Stickers, BackupStickerItem{
+					SHA256:      st.SHA256,
+					ContentType: st.ContentType,
+					Width:       st.Width,
+					Height:      st.Height,
+					Alt:         st.Alt,
+					Data:        rawBlob,
+				})
+			}
+		}
 	}
-	payload.Mutes = mutes
-	for _, p := range packRows {
-		payload.StylePacks = append(payload.StylePacks, BackupStylePackItem{
-			PackID:       p.PackID,
-			Enabled:      p.Enabled,
-			Priority:     p.Priority,
-			ManifestJSON: p.ManifestJSON,
-			UpdatedMs:    p.UpdatedMs,
-		})
-	}
-	payload.SlotPrefs = slotPrefs
 
 	salt, err := crypto.RandomBytes(crypto.Argon2SaltSize)
 	if err != nil {
@@ -517,6 +551,17 @@ func (s *Service) ImportEncryptedBackup(ctx context.Context, data []byte, passph
 	}
 
 	for _, dm := range payload.DMKeys {
+		if dm.State == "destroyed" {
+			_ = s.store.upsertDMKey(ctx, DMKeyRow{
+				ServerID:     dm.ServerID,
+				ChannelID:    dm.ChannelID,
+				PeerLeaf:     dm.PeerLeaf,
+				PeerAgreePub: dm.PeerAgreePub,
+				State:        "destroyed",
+			})
+			_ = s.store.clearDMKeySecret(ctx, dm.ServerID, dm.ChannelID, "destroyed")
+			continue
+		}
 		var sealed []byte
 		if len(dm.RawKey) > 0 {
 			var err error
@@ -569,6 +614,15 @@ func (s *Service) ImportEncryptedBackup(ctx context.Context, data []byte, passph
 
 	for slot, packID := range payload.SlotPrefs {
 		_ = s.store.setStyleSlotPref(ctx, slot, packID)
+	}
+
+	for _, st := range payload.Stickers {
+		if len(st.Data) == 0 || len(st.Data) > MaxStickerBytes {
+			continue
+		}
+		if err := s.persistStickerFile(ctx, st.SHA256, st.ContentType, st.Data, st.Width, st.Height, st.Alt, true); err == nil {
+			summary.Stickers++
+		}
 	}
 
 	return summary, nil
@@ -655,11 +709,24 @@ func (s *Service) ExportChannelArchiveMarkdown(ctx context.Context, serverID str
 			b.WriteString("*[retracted]*\n\n")
 			continue
 		}
+		if m.Sticker != nil {
+			alt := m.Sticker.Alt
+			if alt == "" {
+				alt = "sticker"
+			}
+			fmt.Fprintf(&b, "*[%s: `%s`]*\n\n", alt, m.Sticker.SHA256)
+			continue
+		}
 		if m.Card != nil {
 			fmt.Fprintf(&b, "> Card `%s`: %s\n\n", m.Card.CardType, m.Card.FallbackText)
 			continue
 		}
-		fmt.Fprintf(&b, "%s\n\n", m.Text)
+		if m.Text != "" {
+			fmt.Fprintf(&b, "%s\n\n", m.Text)
+		}
+		if len(m.AttachmentIDs) > 0 {
+			fmt.Fprintf(&b, "*[Attachments: %s]*\n\n", strings.Join(m.AttachmentIDs, ", "))
+		}
 	}
 	return b.String(), nil
 }

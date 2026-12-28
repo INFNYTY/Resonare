@@ -5,8 +5,11 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -123,20 +126,22 @@ type MessageView struct {
 }
 
 type Service struct {
-	cfg     Config
-	store   *localStore
-	vault   *Vault
-	bus     *EventBus
-	bridges *bridgeManager
-	lan     *lanManager
-	clock   func() time.Time
+	cfg        Config
+	store      *localStore
+	vault      *Vault
+	bus        *EventBus
+	bridges    *bridgeManager
+	lan        *lanManager
+	httpClient *http.Client
+	clock      func() time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.RWMutex
-	conns   map[string]*ServerConn
-	members map[string][]MemberView
+	mu        sync.RWMutex
+	conns     map[string]*ServerConn
+	members   map[string][]MemberView
+	peerAgree map[string][]byte
 }
 
 func Open(ctx context.Context, cfg Config) (*Service, error) {
@@ -224,6 +229,7 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
+	tr := http.DefaultTransport.(*http.Transport).Clone()
 	return &Service{
 		cfg:     cfg,
 		store:   st,
@@ -231,11 +237,19 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 		bus:     NewEventBus(DefaultEventBuffer),
 		bridges: newBridgeManager(),
 		lan:     newLANManager(),
-		clock:   cfg.Clock,
-		ctx:     runCtx,
-		cancel:  cancel,
-		conns:   make(map[string]*ServerConn),
-		members: make(map[string][]MemberView),
+		httpClient: &http.Client{
+			Timeout:   60 * time.Second,
+			Transport: tr,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		clock:     cfg.Clock,
+		ctx:       runCtx,
+		cancel:    cancel,
+		conns:     make(map[string]*ServerConn),
+		members:   make(map[string][]MemberView),
+		peerAgree: make(map[string][]byte),
 	}, nil
 }
 
@@ -250,6 +264,12 @@ func (s *Service) Close() {
 	s.mu.Unlock()
 	for _, c := range conns {
 		c.Close()
+	}
+	if s.httpClient != nil {
+		s.httpClient.CloseIdleConnections()
+	}
+	if s.lan != nil && s.lan.httpClient != nil {
+		s.lan.httpClient.CloseIdleConnections()
 	}
 	s.vault.Lock()
 	_ = s.store.Close()
@@ -399,6 +419,16 @@ func (s *Service) loadLeafPriv(ctx context.Context, leafPub []byte) (LeafRow, ed
 	return row, ed25519.PrivateKey(privBytes), nil
 }
 
+func fallbackHostFromURL(wsURL, serverID string) string {
+	if u, err := url.Parse(wsURL); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	if len(serverID) >= 12 {
+		return serverID[:12]
+	}
+	return serverID
+}
+
 func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteCode, wsURLOverride string) (ServerView, error) {
 	payload, _, err := protocol.DecodeAndVerifyInviteCode(inviteCode)
 	if err != nil {
@@ -417,6 +447,9 @@ func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteC
 		if !hexEqual(existing.ServerPub, payload.ServerPub) {
 			return ServerView{}, ErrServerPinMismatch
 		}
+		if len(existing.RootPub) > 0 && !hexEqual(existing.RootPub, rootPub) {
+			return ServerView{}, ErrConflict
+		}
 	}
 
 	rootPriv, err := s.loadRootPriv(ctx, rootPub)
@@ -425,15 +458,20 @@ func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteC
 	}
 
 	conn := s.buildConn(serverID, wsURL, ed25519.PublicKey(payload.ServerPub), rootPriv)
-	if _, err := conn.ConnectOnce(ctx, payload.Token); err != nil {
+	pol, err := conn.ConnectOnce(ctx, payload.Token)
+	if err != nil {
 		conn.Close()
 		return ServerView{}, err
 	}
 
+	hostServer := strings.TrimSpace(conn.HostServer())
+	if hostServer == "" {
+		hostServer = fallbackHostFromURL(wsURL, serverID)
+	}
 	row := ServerRow{
 		ServerID:   serverID,
 		ServerPub:  payload.ServerPub,
-		HostServer: serverID[:12],
+		HostServer: hostServer,
 		WSURL:      wsURL,
 		RootPub:    rootPub,
 		CreatedMs:  s.clock().UnixMilli(),
@@ -444,6 +482,7 @@ func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteC
 	}
 
 	s.replaceConn(serverID, conn)
+	polCopy := pol
 	return ServerView{
 		ServerID:   row.ServerID,
 		ServerPub:  hex.EncodeToString(row.ServerPub),
@@ -451,6 +490,7 @@ func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteC
 		WSURL:      row.WSURL,
 		RootPub:    hex.EncodeToString(row.RootPub),
 		Connected:  true,
+		Policy:     &polCopy,
 	}, nil
 }
 
@@ -472,8 +512,30 @@ func (s *Service) ConnectServer(ctx context.Context, serverID, wsURLOverride str
 		conn.Close()
 		return err
 	}
+	if h := strings.TrimSpace(conn.HostServer()); h != "" && h != row.HostServer {
+		row.HostServer = h
+		_ = s.store.upsertServer(ctx, row)
+	} else if row.HostServer == "" || (len(serverID) >= 12 && row.HostServer == serverID[:12]) {
+		if fb := fallbackHostFromURL(wsURL, serverID); fb != "" && fb != row.HostServer {
+			row.HostServer = fb
+			_ = s.store.upsertServer(ctx, row)
+		}
+	}
 	s.replaceConn(serverID, conn)
 	return nil
+}
+
+func (s *Service) syncServerChannels(serverID string) {
+	channels, err := s.store.listChannels(s.ctx, serverID)
+	if err != nil {
+		return
+	}
+	for _, ch := range channels {
+		if s.ctx.Err() != nil {
+			return
+		}
+		_, _, _ = s.SyncChannel(s.ctx, serverID, ch.ChannelID)
+	}
 }
 
 func (s *Service) DisconnectServer(serverID string) {
@@ -507,6 +569,7 @@ func (s *Service) buildConn(serverID, wsURL string, serverPub ed25519.PublicKey,
 			evType := EventDisconnected
 			if connected {
 				evType = EventConnected
+				go s.syncServerChannels(serverID)
 			}
 			s.bus.Publish(Event{
 				Type:   evType,
@@ -553,43 +616,92 @@ func (s *Service) handleIncomingEvent(serverID string, ev protocol.ServerEvent) 
 	case protocol.EventDMRequest:
 		var data protocol.DMRequestEvent
 		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
-			s.bus.Publish(Event{Type: EventDMRequest, TimeMs: nowMs, Data: data})
+			if len(data.InitiatorAgreePub) == crypto.X25519KeySize {
+				s.cachePeerAgreePub(data.InitiatorLeaf, data.InitiatorAgreePub)
+			}
+			out := map[string]any{
+				"serverId":      serverID,
+				"channelId":     hex.EncodeToString(data.ChannelID[:]),
+				"initiatorLeaf": hex.EncodeToString(data.InitiatorLeaf),
+				"targetLeaf":    hex.EncodeToString(data.TargetLeaf),
+				"expiresAtMs":   data.ExpiresAtMs,
+			}
+			if len(data.InitiatorAgreePub) > 0 {
+				out["initiatorAgreePub"] = hex.EncodeToString(data.InitiatorAgreePub)
+			}
+			s.bus.Publish(Event{Type: EventDMRequest, TimeMs: nowMs, Data: out})
 		}
 	case protocol.EventDMState:
 		var data protocol.DMStateEvent
 		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
 			if data.State == protocol.DMStateDestroyed {
-				_ = s.store.clearDMKeySecret(context.Background(), serverID, data.ChannelID, protocol.DMStateDestroyed)
+				_ = s.store.clearDMKeySecret(s.ctx, serverID, data.ChannelID, protocol.DMStateDestroyed)
+			} else if data.State != "" {
+				_ = s.store.updateDMKeyState(s.ctx, serverID, data.ChannelID, data.State)
 			}
-			s.bus.Publish(Event{Type: EventDMState, TimeMs: nowMs, Data: data})
+			s.bus.Publish(Event{Type: EventDMState, TimeMs: nowMs, Data: map[string]any{
+				"serverId":  serverID,
+				"channelId": hex.EncodeToString(data.ChannelID[:]),
+				"state":     data.State,
+			}})
+		}
+	case protocol.EventChannelMemberRemoved:
+		var data protocol.MemberRemovedEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			targetHex := hex.EncodeToString(data.TargetLeaf)
+			key := memberCacheKey(serverID, data.ChannelID)
+			s.mu.Lock()
+			prev := s.members[key]
+			next := make([]MemberView, 0, len(prev))
+			for _, m := range prev {
+				if m.LeafPub != targetHex {
+					next = append(next, m)
+				}
+			}
+			s.members[key] = next
+			s.mu.Unlock()
+			s.bus.Publish(Event{Type: protocol.EventChannelMemberRemoved, TimeMs: nowMs, Data: map[string]any{
+				"serverId":   serverID,
+				"channelId":  hex.EncodeToString(data.ChannelID[:]),
+				"targetLeaf": targetHex,
+				"reason":     data.Reason,
+			}})
 		}
 	case protocol.EventChannelBanned:
 		var data protocol.ChannelBannedEvent
 		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
-			s.bus.Publish(Event{Type: EventChannelBan, TimeMs: nowMs, Data: data})
+			s.bus.Publish(Event{Type: EventChannelBan, TimeMs: nowMs, Data: map[string]any{
+				"serverId":   serverID,
+				"channelId":  hex.EncodeToString(data.ChannelID[:]),
+				"bannedAtMs": data.BannedAtMs,
+			}})
 		}
 	case protocol.EventAdminAlert:
 		var data protocol.AdminAlertEvent
 		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
-			s.bus.Publish(Event{Type: EventAdminAlert, TimeMs: nowMs, Data: data})
+			s.bus.Publish(Event{Type: EventAdminAlert, TimeMs: nowMs, Data: map[string]any{
+				"serverId":   serverID,
+				"channelId":  hex.EncodeToString(data.ChannelID[:]),
+				"actorLeaf":  hex.EncodeToString(data.ActorLeaf),
+				"targetLeaf": hex.EncodeToString(data.TargetLeaf),
+				"action":     data.Action,
+			}})
 		}
 	}
 }
 
 func (s *Service) handleIncomingDelta(serverID string, frame protocol.DeltaFrame) {
-	if frame.Object != nil {
-		if muted, err := s.store.isLeafMuted(context.Background(), frame.Object.Signer); err == nil && muted {
-			return
-		}
-	}
-	row, inserted, err := s.persistDelta(context.Background(), serverID, frame)
+	row, inserted, err := s.persistDelta(s.ctx, serverID, frame)
 	if err != nil || !inserted {
+		return
+	}
+	if muted, mErr := s.store.isLeafMuted(s.ctx, frame.Object.Signer); mErr == nil && muted {
 		return
 	}
 	s.bus.Publish(Event{
 		Type:   EventDelta,
 		TimeMs: s.clock().UnixMilli(),
-		Data:   toMessageView(row),
+		Data:   s.toMessageViewEnriched(s.ctx, row),
 	})
 }
 
@@ -607,41 +719,67 @@ func (s *Service) persistDelta(ctx context.Context, serverID string, frame proto
 	switch frame.Object.Kind {
 	case protocol.SignKindChannelMessage:
 		var payload protocol.ChannelMessagePayload
-		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err == nil {
-			msgID = payload.MessageID
-			text = payload.Text
+		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err != nil {
+			return MessageRow{}, false, err
 		}
+		if payload.ChannelID != frame.ChannelID {
+			return MessageRow{}, false, protocol.ErrInvalidSignature
+		}
+		msgID = payload.MessageID
+		text = payload.Text
 	case protocol.SignKindCardMessage:
 		var payload protocol.CardMessagePayload
-		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err == nil {
-			msgID = payload.MessageID
-			text = payload.FallbackText
+		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err != nil {
+			return MessageRow{}, false, err
 		}
+		if payload.ChannelID != frame.ChannelID {
+			return MessageRow{}, false, protocol.ErrInvalidSignature
+		}
+		msgID = payload.MessageID
+		text = payload.FallbackText
 	case protocol.SignKindEncryptedDM:
-		id, plain, err := s.decryptDMObject(ctx, serverID, frame.ChannelID, frame.Object)
-		if err == nil {
+		var payload protocol.EncryptedDMPayload
+		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err != nil {
+			return MessageRow{}, false, err
+		}
+		if payload.ChannelID != frame.ChannelID {
+			return MessageRow{}, false, protocol.ErrInvalidSignature
+		}
+		msgID = payload.MessageID
+		if id, plain, err := s.decryptDMObject(ctx, serverID, frame.ChannelID, frame.Object); err == nil {
 			msgID = id
 			text = plain
-		} else {
-			var payload protocol.EncryptedDMPayload
-			if protocol.UnmarshalCBOR(frame.Object.Payload, &payload) == nil {
-				msgID = payload.MessageID
-			}
 		}
 	case protocol.SignKindRetractNotice:
 		var payload protocol.RetractNoticePayload
-		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err == nil {
-			msgID = payload.NoticeID
+		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err != nil {
+			return MessageRow{}, false, err
+		}
+		if payload.ChannelID != frame.ChannelID {
+			return MessageRow{}, false, protocol.ErrInvalidSignature
+		}
+		_ = s.store.updateChannelMaxSeq(ctx, serverID, frame.ChannelID, frame.ChannelSeq)
+		var origSender []byte
+		err := s.store.db.QueryRowContext(
+			ctx,
+			`SELECT sender_leaf FROM messages WHERE server_id = ? AND channel_id = ? AND message_id = ?`,
+			serverID, frame.ChannelID[:], payload.TargetMessageID[:],
+		).Scan(&origSender)
+		if err == nil && hexEqual(origSender, frame.Object.Signer) {
 			_ = s.store.markMessageRetracted(ctx, serverID, frame.ChannelID, payload.TargetMessageID)
 			s.bus.Publish(Event{
 				Type:   EventRetracted,
 				TimeMs: s.clock().UnixMilli(),
 				Data: map[string]string{
+					"serverId":        serverID,
 					"channelId":       hex.EncodeToString(frame.ChannelID[:]),
 					"targetMessageId": hex.EncodeToString(payload.TargetMessageID[:]),
 				},
 			})
 		}
+		return MessageRow{}, false, nil
+	default:
+		return MessageRow{}, false, protocol.ErrKindMismatch
 	}
 	row := MessageRow{
 		ServerID:     serverID,
@@ -674,7 +812,6 @@ func (s *Service) RegisterLeafOnServer(ctx context.Context, serverID string, lea
 	}
 	idObj, err := protocol.SealSigned(protocol.SignKindLeafIdentity, leafPriv, protocol.LeafIdentityPayload{
 		FormatVersion: protocol.ProtocolVersion,
-		RootPub:       leafRow.RootPub,
 		LeafPub:       leafRow.LeafPub,
 		AgreementPub:  leafRow.AgreementPub,
 		ServerPub:     srvRow.ServerPub,
@@ -853,7 +990,7 @@ func (s *Service) SendMessageWithOptions(ctx context.Context, opts SendMessageOp
 	if err != nil {
 		return MessageView{}, err
 	}
-	row, _, err := s.persistDelta(ctx, opts.ServerID, protocol.DeltaFrame{
+	row, inserted, err := s.persistDelta(ctx, opts.ServerID, protocol.DeltaFrame{
 		ChannelID:    opts.ChannelID,
 		ChannelSeq:   res.ChannelSeq,
 		ServerTimeMs: res.ServerTimeMs,
@@ -863,7 +1000,11 @@ func (s *Service) SendMessageWithOptions(ctx context.Context, opts SendMessageOp
 	if err != nil {
 		return MessageView{}, err
 	}
-	return toMessageView(row), nil
+	view := toMessageView(row)
+	if inserted {
+		s.bus.Publish(Event{Type: EventDelta, TimeMs: s.clock().UnixMilli(), Data: view})
+	}
+	return view, nil
 }
 
 func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [16]byte) (int, uint64, error) {
@@ -875,32 +1016,56 @@ func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [1
 	if err != nil {
 		return 0, 0, err
 	}
-	var snap protocol.SyncSnapshotResult
-	err = conn.Call(ctx, protocol.MethodChannelSync, struct {
-		ChannelID [16]byte `cbor:"ch"`
-		LeafPub   []byte   `cbor:"leaf"`
-		SinceSeq  uint64   `cbor:"since"`
-	}{
-		ChannelID: channelID,
-		LeafPub:   ch.LeafPub,
-		SinceSeq:  ch.LastSeq,
-	}, &snap)
-	if err != nil {
-		return 0, 0, err
-	}
+	since := ch.SyncedSeq
 	insertedCount := 0
-	for _, d := range snap.Deltas {
-		_, inserted, err := s.persistDelta(ctx, serverID, d)
+	var finalAtSeq uint64
+	var lastMembers []protocol.MemberSummary
+	for {
+		var snap protocol.SyncSnapshotResult
+		err = conn.Call(ctx, protocol.MethodChannelSync, struct {
+			ChannelID [16]byte `cbor:"ch"`
+			LeafPub   []byte   `cbor:"leaf"`
+			SinceSeq  uint64   `cbor:"since"`
+			Limit     int      `cbor:"limit,omitempty"`
+		}{
+			ChannelID: channelID,
+			LeafPub:   ch.LeafPub,
+			SinceSeq:  since,
+			Limit:     200,
+		}, &snap)
 		if err != nil {
-			return insertedCount, snap.AtSeq, err
+			return insertedCount, finalAtSeq, err
 		}
-		if inserted {
-			insertedCount++
+		finalAtSeq = snap.AtSeq
+		lastMembers = snap.Members
+		var maxBatchSeq uint64
+		for _, d := range snap.Deltas {
+			if d.ChannelSeq > maxBatchSeq {
+				maxBatchSeq = d.ChannelSeq
+			}
+			_, inserted, pErr := s.persistDelta(ctx, serverID, d)
+			if pErr != nil {
+				continue
+			}
+			if inserted {
+				insertedCount++
+			}
 		}
+		if !snap.HasMore || maxBatchSeq <= since {
+			break
+		}
+		since = maxBatchSeq
+		_ = s.store.updateChannelSeq(ctx, serverID, channelID, maxBatchSeq)
 	}
-	_ = s.store.updateChannelSeq(ctx, serverID, channelID, snap.AtSeq)
-	memViews := make([]MemberView, 0, len(snap.Members))
-	for _, m := range snap.Members {
+	_ = s.store.updateChannelSeq(ctx, serverID, channelID, finalAtSeq)
+	memViews := make([]MemberView, 0, len(lastMembers))
+	for _, m := range lastMembers {
+		if m.Identity != nil && m.Identity.Inner != nil {
+			var idPayload protocol.LeafIdentityPayload
+			if protocol.UnmarshalCBOR(m.Identity.Inner.Payload, &idPayload) == nil {
+				s.cachePeerAgreePub(m.LeafPub, idPayload.AgreementPub)
+			}
+		}
 		memViews = append(memViews, MemberView{
 			LeafPub: hex.EncodeToString(m.LeafPub),
 			Role:    m.Role,
@@ -915,11 +1080,11 @@ func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [1
 		Data: map[string]any{
 			"serverId":  serverID,
 			"channelId": hex.EncodeToString(channelID[:]),
-			"atSeq":     snap.AtSeq,
+			"atSeq":     finalAtSeq,
 			"inserted":  insertedCount,
 		},
 	})
-	return insertedCount, snap.AtSeq, nil
+	return insertedCount, finalAtSeq, nil
 }
 
 func memberCacheKey(serverID string, channelID [16]byte) string {
@@ -992,11 +1157,63 @@ func (s *Service) ListMessages(ctx context.Context, serverID string, channelID [
 	if err != nil {
 		return nil, err
 	}
+	mutedList, _ := s.store.listLeafMutes(ctx)
+	muted := make(map[string]bool, len(mutedList))
+	for _, pub := range mutedList {
+		muted[hex.EncodeToString(pub)] = true
+	}
 	out := make([]MessageView, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, toMessageView(r))
+		if r.Kind == protocol.SignKindRetractNotice {
+			continue
+		}
+		if muted[hex.EncodeToString(r.SenderLeaf)] {
+			continue
+		}
+		out = append(out, s.toMessageViewEnriched(ctx, r))
 	}
 	return out, nil
+}
+
+func (s *Service) toMessageViewEnriched(ctx context.Context, r MessageRow) MessageView {
+	view := toMessageView(r)
+	if r.Retracted || r.Kind != protocol.SignKindEncryptedDM || len(r.RawSigned) == 0 {
+		return view
+	}
+	dmRow, err := s.store.getDMKey(ctx, r.ServerID, r.ChannelID)
+	if err != nil || len(dmRow.SealedKey) == 0 {
+		return view
+	}
+	var obj protocol.SignedObject
+	if protocol.UnmarshalCBOR(r.RawSigned, &obj) != nil {
+		return view
+	}
+	var payload protocol.EncryptedDMPayload
+	if protocol.UnmarshalCBOR(obj.Payload, &payload) != nil {
+		return view
+	}
+	symKey, err := s.vault.Open(dmRow.SealedKey, []byte(VaultDMKeyAAD))
+	if err != nil {
+		return view
+	}
+	defer crypto.Zeroize(symKey)
+	plain, err := crypto.OpenXChaCha(symKey, payload.Ciphertext, r.ChannelID[:])
+	if err != nil {
+		return view
+	}
+	text, replyTo, atts := decodeDMPlaintext(plain)
+	view.Text = text
+	if len(replyTo) > 0 {
+		view.ReplyTo = hex.EncodeToString(replyTo)
+	}
+	if len(atts) > 0 {
+		ids := make([]string, 0, len(atts))
+		for _, a := range atts {
+			ids = append(ids, hex.EncodeToString(a.ObjectID[:]))
+		}
+		view.AttachmentIDs = ids
+	}
+	return view
 }
 
 func normalizeJSONValue(v any) any {
