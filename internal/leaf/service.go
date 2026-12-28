@@ -1,0 +1,816 @@
+package leaf
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/INFNYTY/resonare/pkg/crypto"
+	"github.com/INFNYTY/resonare/pkg/protocol"
+	"github.com/google/uuid"
+)
+
+type Config struct {
+	DataDir       string
+	MasterKey     []byte
+	Passphrase    string
+	IsBot         bool
+	Clock         func() time.Time
+	RPCTimeout    time.Duration
+	ReconnectBase time.Duration
+	ReconnectMax  time.Duration
+}
+
+type RootView struct {
+	RootPub   string `json:"rootPub"`
+	Label     string `json:"label"`
+	CreatedMs int64  `json:"createdMs"`
+}
+
+type LeafView struct {
+	LeafPub      string `json:"leafPub"`
+	RootPub      string `json:"rootPub"`
+	AgreementPub string `json:"agreementPub"`
+	Label        string `json:"label"`
+	DisplayName  string `json:"displayName"`
+	Revision     uint64 `json:"revision"`
+	CreatedMs    int64  `json:"createdMs"`
+}
+
+type ServerView struct {
+	ServerID   string `json:"serverId"`
+	ServerPub  string `json:"serverPub"`
+	HostServer string `json:"hostServer"`
+	WSURL      string `json:"wsUrl"`
+	RootPub    string `json:"rootPub"`
+	Connected  bool   `json:"connected"`
+}
+
+type ChannelView struct {
+	ServerID   string `json:"serverId"`
+	ChannelID  string `json:"channelId"`
+	HostServer string `json:"hostServer"`
+	Slug       string `json:"slug"`
+	Kind       string `json:"kind"`
+	Title      string `json:"title"`
+	LeafPub    string `json:"leafPub"`
+	LastSeq    uint64 `json:"lastSeq"`
+}
+
+type MessageView struct {
+	ServerID     string `json:"serverId"`
+	ChannelID    string `json:"channelId"`
+	MessageID    string `json:"messageId"`
+	ChannelSeq   uint64 `json:"channelSeq"`
+	ServerTimeMs int64  `json:"serverTimeMs"`
+	SenderLeaf   string `json:"senderLeaf"`
+	TargetLeaf   string `json:"targetLeaf,omitempty"`
+	Kind         string `json:"kind"`
+	Text         string `json:"text"`
+}
+
+type Service struct {
+	cfg   Config
+	store *localStore
+	vault *Vault
+	bus   *EventBus
+	clock func() time.Time
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu    sync.RWMutex
+	conns map[string]*ServerConn
+}
+
+func Open(ctx context.Context, cfg Config) (*Service, error) {
+	if cfg.DataDir == "" {
+		return nil, ErrInvalidConfig
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = time.Now
+	}
+	if cfg.RPCTimeout <= 0 {
+		cfg.RPCTimeout = DefaultRPCTimeout
+	}
+	if cfg.ReconnectBase <= 0 {
+		cfg.ReconnectBase = DefaultReconnectBase
+	}
+	if cfg.ReconnectMax <= 0 {
+		cfg.ReconnectMax = DefaultReconnectMax
+	}
+
+	dbPath := filepath.Join(cfg.DataDir, DefaultSQLiteFileName)
+	st, err := openLocalStore(ctx, dbPath)
+	if err != nil {
+		return nil, err
+	}
+
+	vault := NewLockedVault()
+	salt, checker, err := st.getVaultMeta(ctx)
+	if errors.Is(err, ErrNotFound) {
+		var key []byte
+		if len(cfg.MasterKey) == crypto.AEADKeySize {
+			key = append([]byte(nil), cfg.MasterKey...)
+		} else if cfg.Passphrase != "" {
+			salt, err = crypto.RandomBytes(crypto.Argon2SaltSize)
+			if err != nil {
+				_ = st.Close()
+				return nil, err
+			}
+			key = crypto.DerivePassphraseKey([]byte(cfg.Passphrase), salt)
+		} else {
+			_ = st.Close()
+			return nil, ErrVaultLocked
+		}
+		if err := vault.UnlockWithKey(key); err != nil {
+			crypto.Zeroize(key)
+			_ = st.Close()
+			return nil, err
+		}
+		crypto.Zeroize(key)
+		chk, err := vault.MakeChecker()
+		if err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+		if err := st.putVaultMeta(ctx, salt, chk); err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+	} else if err != nil {
+		_ = st.Close()
+		return nil, err
+	} else {
+		var key []byte
+		if len(cfg.MasterKey) == crypto.AEADKeySize {
+			key = append([]byte(nil), cfg.MasterKey...)
+		} else if cfg.Passphrase != "" && len(salt) == crypto.Argon2SaltSize {
+			key = crypto.DerivePassphraseKey([]byte(cfg.Passphrase), salt)
+		} else {
+			_ = st.Close()
+			return nil, ErrVaultLocked
+		}
+		err = vault.UnlockWithKey(key)
+		crypto.Zeroize(key)
+		if err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+		if err := vault.VerifyChecker(checker); err != nil {
+			vault.Lock()
+			_ = st.Close()
+			return nil, err
+		}
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	return &Service{
+		cfg:    cfg,
+		store:  st,
+		vault:  vault,
+		bus:    NewEventBus(DefaultEventBuffer),
+		clock:  cfg.Clock,
+		ctx:    runCtx,
+		cancel: cancel,
+		conns:  make(map[string]*ServerConn),
+	}, nil
+}
+
+func (s *Service) Close() {
+	s.cancel()
+	s.mu.Lock()
+	conns := make([]*ServerConn, 0, len(s.conns))
+	for id, c := range s.conns {
+		conns = append(conns, c)
+		delete(s.conns, id)
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		c.Close()
+	}
+	s.vault.Lock()
+	_ = s.store.Close()
+}
+
+func (s *Service) Bus() *EventBus {
+	return s.bus
+}
+
+func (s *Service) CreateRoot(ctx context.Context, label string) (RootView, error) {
+	pub, priv, err := crypto.GenerateSigningKeypair()
+	if err != nil {
+		return RootView{}, err
+	}
+	sealed, err := s.vault.Seal(priv, []byte(VaultRootAAD))
+	if err != nil {
+		return RootView{}, err
+	}
+	nowMs := s.clock().UnixMilli()
+	row := RootRow{
+		RootPub:    pub,
+		SealedPriv: sealed,
+		Label:      label,
+		CreatedMs:  nowMs,
+	}
+	if err := s.store.insertRoot(ctx, row); err != nil {
+		return RootView{}, err
+	}
+	return RootView{
+		RootPub:   hex.EncodeToString(pub),
+		Label:     label,
+		CreatedMs: nowMs,
+	}, nil
+}
+
+func (s *Service) ListRoots(ctx context.Context) ([]RootView, error) {
+	rows, err := s.store.listRoots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RootView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, RootView{
+			RootPub:   hex.EncodeToString(r.RootPub),
+			Label:     r.Label,
+			CreatedMs: r.CreatedMs,
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) CreateLeaf(ctx context.Context, rootPub []byte, label, displayName string) (LeafView, error) {
+	if _, err := s.store.getRoot(ctx, rootPub); err != nil {
+		return LeafView{}, err
+	}
+	pub, priv, err := crypto.GenerateSigningKeypair()
+	if err != nil {
+		return LeafView{}, err
+	}
+	agrPriv, err := crypto.GenerateAgreementKeypair()
+	if err != nil {
+		return LeafView{}, err
+	}
+	sealedSign, err := s.vault.Seal(priv, []byte(VaultLeafSignAAD))
+	if err != nil {
+		return LeafView{}, err
+	}
+	sealedAgree, err := s.vault.Seal(agrPriv.Bytes(), []byte(VaultLeafAgreeAAD))
+	if err != nil {
+		return LeafView{}, err
+	}
+	nowMs := s.clock().UnixMilli()
+	row := LeafRow{
+		LeafPub:      pub,
+		RootPub:      rootPub,
+		AgreementPub: agrPriv.PublicKey().Bytes(),
+		SealedSign:   sealedSign,
+		SealedAgree:  sealedAgree,
+		Label:        label,
+		DisplayName:  displayName,
+		Revision:     1,
+		CreatedMs:    nowMs,
+	}
+	if err := s.store.insertLeaf(ctx, row); err != nil {
+		return LeafView{}, err
+	}
+	return LeafView{
+		LeafPub:      hex.EncodeToString(pub),
+		RootPub:      hex.EncodeToString(rootPub),
+		AgreementPub: hex.EncodeToString(row.AgreementPub),
+		Label:        label,
+		DisplayName:  displayName,
+		Revision:     1,
+		CreatedMs:    nowMs,
+	}, nil
+}
+
+func (s *Service) ListLeaves(ctx context.Context) ([]LeafView, error) {
+	rows, err := s.store.listLeaves(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]LeafView, 0, len(rows))
+	for _, l := range rows {
+		out = append(out, LeafView{
+			LeafPub:      hex.EncodeToString(l.LeafPub),
+			RootPub:      hex.EncodeToString(l.RootPub),
+			AgreementPub: hex.EncodeToString(l.AgreementPub),
+			Label:        l.Label,
+			DisplayName:  l.DisplayName,
+			Revision:     l.Revision,
+			CreatedMs:    l.CreatedMs,
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) loadRootPriv(ctx context.Context, rootPub []byte) (ed25519.PrivateKey, error) {
+	row, err := s.store.getRoot(ctx, rootPub)
+	if err != nil {
+		return nil, err
+	}
+	privBytes, err := s.vault.Open(row.SealedPriv, []byte(VaultRootAAD))
+	if err != nil {
+		return nil, err
+	}
+	return ed25519.PrivateKey(privBytes), nil
+}
+
+func (s *Service) loadLeafPriv(ctx context.Context, leafPub []byte) (LeafRow, ed25519.PrivateKey, error) {
+	row, err := s.store.getLeaf(ctx, leafPub)
+	if err != nil {
+		return LeafRow{}, nil, err
+	}
+	privBytes, err := s.vault.Open(row.SealedSign, []byte(VaultLeafSignAAD))
+	if err != nil {
+		return LeafRow{}, nil, err
+	}
+	return row, ed25519.PrivateKey(privBytes), nil
+}
+
+func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteCode, wsURLOverride string) (ServerView, error) {
+	payload, _, err := protocol.DecodeAndVerifyInviteCode(inviteCode)
+	if err != nil {
+		return ServerView{}, err
+	}
+	wsURL := wsURLOverride
+	if wsURL == "" {
+		wsURL = payload.AddressHint
+	}
+	if wsURL == "" {
+		return ServerView{}, ErrInvalidConfig
+	}
+
+	serverID := hex.EncodeToString(payload.ServerPub)
+	if existing, err := s.store.getServer(ctx, serverID); err == nil {
+		if !hexEqual(existing.ServerPub, payload.ServerPub) {
+			return ServerView{}, ErrServerPinMismatch
+		}
+	}
+
+	rootPriv, err := s.loadRootPriv(ctx, rootPub)
+	if err != nil {
+		return ServerView{}, err
+	}
+
+	conn := s.buildConn(serverID, wsURL, ed25519.PublicKey(payload.ServerPub), rootPriv)
+	if _, err := conn.ConnectOnce(ctx, payload.Token); err != nil {
+		conn.Close()
+		return ServerView{}, err
+	}
+
+	row := ServerRow{
+		ServerID:   serverID,
+		ServerPub:  payload.ServerPub,
+		HostServer: serverID[:12],
+		WSURL:      wsURL,
+		RootPub:    rootPub,
+		CreatedMs:  s.clock().UnixMilli(),
+	}
+	if err := s.store.upsertServer(ctx, row); err != nil {
+		conn.Close()
+		return ServerView{}, err
+	}
+
+	s.replaceConn(serverID, conn)
+	return ServerView{
+		ServerID:   row.ServerID,
+		ServerPub:  hex.EncodeToString(row.ServerPub),
+		HostServer: row.HostServer,
+		WSURL:      row.WSURL,
+		RootPub:    hex.EncodeToString(row.RootPub),
+		Connected:  true,
+	}, nil
+}
+
+func (s *Service) ConnectServer(ctx context.Context, serverID, wsURLOverride string) error {
+	row, err := s.store.getServer(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	wsURL := wsURLOverride
+	if wsURL == "" {
+		wsURL = row.WSURL
+	}
+	rootPriv, err := s.loadRootPriv(ctx, row.RootPub)
+	if err != nil {
+		return err
+	}
+	conn := s.buildConn(serverID, wsURL, ed25519.PublicKey(row.ServerPub), rootPriv)
+	if _, err := conn.ConnectOnce(ctx, nil); err != nil {
+		conn.Close()
+		return err
+	}
+	s.replaceConn(serverID, conn)
+	return nil
+}
+
+func (s *Service) DisconnectServer(serverID string) {
+	s.mu.Lock()
+	c := s.conns[serverID]
+	delete(s.conns, serverID)
+	s.mu.Unlock()
+	if c != nil {
+		c.Close()
+	}
+}
+
+func (s *Service) buildConn(serverID, wsURL string, serverPub ed25519.PublicKey, rootPriv ed25519.PrivateKey) *ServerConn {
+	return newServerConn(s.ctx, connOptions{
+		serverID:      serverID,
+		wsURL:         wsURL,
+		expectedPub:   serverPub,
+		rootPriv:      rootPriv,
+		isBot:         s.cfg.IsBot,
+		rpcTimeout:    s.cfg.RPCTimeout,
+		writeTimeout:  DefaultWriteTimeout,
+		reconnectBase: s.cfg.ReconnectBase,
+		reconnectMax:  s.cfg.ReconnectMax,
+		onDelta: func(frame protocol.DeltaFrame) {
+			s.handleIncomingDelta(serverID, frame)
+		},
+		onState: func(connected bool, pub []byte) {
+			evType := EventDisconnected
+			if connected {
+				evType = EventConnected
+			}
+			s.bus.Publish(Event{
+				Type:   evType,
+				TimeMs: s.clock().UnixMilli(),
+				Data:   map[string]string{"serverId": serverID, "serverPub": hex.EncodeToString(pub)},
+			})
+		},
+	})
+}
+
+func (s *Service) replaceConn(serverID string, conn *ServerConn) {
+	s.mu.Lock()
+	prev := s.conns[serverID]
+	s.conns[serverID] = conn
+	s.mu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
+}
+
+func (s *Service) getConn(serverID string) (*ServerConn, error) {
+	s.mu.RLock()
+	c := s.conns[serverID]
+	s.mu.RUnlock()
+	if c == nil || !c.IsConnected() {
+		return nil, ErrNotConnected
+	}
+	return c, nil
+}
+
+func (s *Service) handleIncomingDelta(serverID string, frame protocol.DeltaFrame) {
+	row, inserted, err := s.persistDelta(context.Background(), serverID, frame)
+	if err != nil || !inserted {
+		return
+	}
+	s.bus.Publish(Event{
+		Type:   EventDelta,
+		TimeMs: s.clock().UnixMilli(),
+		Data:   toMessageView(row),
+	})
+}
+
+func (s *Service) persistDelta(ctx context.Context, serverID string, frame protocol.DeltaFrame) (MessageRow, bool, error) {
+	if err := protocol.VerifySigned(frame.Object); err != nil {
+		return MessageRow{}, false, err
+	}
+	rawSigned, err := protocol.MarshalCBOR(frame.Object)
+	if err != nil {
+		return MessageRow{}, false, err
+	}
+
+	var msgID [16]byte
+	var text string
+	if frame.Object.Kind == protocol.SignKindChannelMessage {
+		var payload protocol.ChannelMessagePayload
+		if err := protocol.UnmarshalCBOR(frame.Object.Payload, &payload); err == nil {
+			msgID = payload.MessageID
+			text = payload.Text
+		}
+	}
+	row := MessageRow{
+		ServerID:     serverID,
+		ChannelID:    frame.ChannelID,
+		MessageID:    msgID,
+		ChannelSeq:   frame.ChannelSeq,
+		ServerTimeMs: frame.ServerTimeMs,
+		SenderLeaf:   frame.Object.Signer,
+		TargetLeaf:   frame.TargetLeaf,
+		Kind:         frame.Object.Kind,
+		Text:         text,
+		RawSigned:    rawSigned,
+	}
+	inserted, err := s.store.insertMessageDedup(ctx, row)
+	return row, inserted, err
+}
+
+func (s *Service) RegisterLeafOnServer(ctx context.Context, serverID string, leafPub []byte) (*protocol.CosignedObject, error) {
+	srvRow, err := s.store.getServer(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	leafRow, leafPriv, err := s.loadLeafPriv(ctx, leafPub)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return nil, err
+	}
+	idObj, err := protocol.SealSigned(protocol.SignKindLeafIdentity, leafPriv, protocol.LeafIdentityPayload{
+		FormatVersion: protocol.ProtocolVersion,
+		RootPub:       leafRow.RootPub,
+		LeafPub:       leafRow.LeafPub,
+		AgreementPub:  leafRow.AgreementPub,
+		ServerPub:     srvRow.ServerPub,
+		CreatedAtMs:   s.clock().UnixMilli(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var cosigned protocol.CosignedObject
+	if err := conn.Call(ctx, protocol.MethodLeafRegister, protocol.LeafRegisterParams{Identity: idObj}, &cosigned); err != nil {
+		return nil, err
+	}
+	if err := protocol.VerifyCosigned(&cosigned, protocol.SignKindLeafIdentity, ed25519.PublicKey(srvRow.ServerPub)); err != nil {
+		return nil, err
+	}
+	return &cosigned, nil
+}
+
+func (s *Service) UpdateProfile(ctx context.Context, serverID string, leafPub []byte, displayName string) error {
+	leafRow, leafPriv, err := s.loadLeafPriv(ctx, leafPub)
+	if err != nil {
+		return err
+	}
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return err
+	}
+	nextRev := leafRow.Revision + 1
+	profObj, err := protocol.SealSigned(protocol.SignKindProfile, leafPriv, protocol.ProfilePayload{
+		Revision:    nextRev,
+		DisplayName: displayName,
+		UpdatedAtMs: s.clock().UnixMilli(),
+	})
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodProfileUpdate, protocol.ProfileUpdateParams{Profile: profObj}, nil); err != nil {
+		return err
+	}
+	return s.store.updateLeafProfile(ctx, leafPub, displayName, nextRev)
+}
+
+func (s *Service) CreateChannel(ctx context.Context, serverID string, leafPub []byte, slug, kind, title string) (protocol.ChannelInfo, error) {
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return protocol.ChannelInfo{}, err
+	}
+	var info protocol.ChannelInfo
+	err = conn.Call(ctx, protocol.MethodChannelCreate, protocol.ChannelCreateParams{
+		Slug:        slug,
+		Kind:        kind,
+		Title:       title,
+		CreatorLeaf: leafPub,
+	}, &info)
+	if err != nil {
+		return protocol.ChannelInfo{}, err
+	}
+	_ = s.store.upsertChannel(ctx, ChannelRow{
+		ServerID:   serverID,
+		ChannelID:  info.ChannelID,
+		HostServer: info.HostServer,
+		Slug:       info.Slug,
+		Kind:       info.Kind,
+		Title:      info.Title,
+		LeafPub:    leafPub,
+		LastSeq:    info.NextSeq,
+	})
+	return info, nil
+}
+
+func (s *Service) ResolveChannel(ctx context.Context, serverID, address string) (protocol.ChannelInfo, error) {
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return protocol.ChannelInfo{}, err
+	}
+	var info protocol.ChannelInfo
+	err = conn.Call(ctx, protocol.MethodChannelResolve, protocol.ChannelResolveParams{Address: address}, &info)
+	return info, err
+}
+
+func (s *Service) JoinChannel(ctx context.Context, serverID string, leafPub []byte, info protocol.ChannelInfo, token string) (uint64, error) {
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return 0, err
+	}
+	var res struct {
+		JoinedSeq uint64 `cbor:"joined_seq"`
+	}
+	err = conn.Call(ctx, protocol.MethodChannelJoin, protocol.ChannelJoinParams{
+		ChannelID: info.ChannelID,
+		LeafPub:   leafPub,
+		Token:     token,
+	}, &res)
+	if err != nil {
+		return 0, err
+	}
+	_ = s.store.upsertChannel(ctx, ChannelRow{
+		ServerID:   serverID,
+		ChannelID:  info.ChannelID,
+		HostServer: info.HostServer,
+		Slug:       info.Slug,
+		Kind:       info.Kind,
+		Title:      info.Title,
+		LeafPub:    leafPub,
+		LastSeq:    res.JoinedSeq,
+	})
+	return res.JoinedSeq, nil
+}
+
+func (s *Service) SendMessage(ctx context.Context, serverID string, channelID [16]byte, senderLeaf, targetLeaf []byte, text string) (MessageView, error) {
+	_, leafPriv, err := s.loadLeafPriv(ctx, senderLeaf)
+	if err != nil {
+		return MessageView{}, err
+	}
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return MessageView{}, err
+	}
+	msgUUID, err := uuid.NewV7()
+	if err != nil {
+		msgUUID = uuid.New()
+	}
+	msgID := [16]byte(msgUUID)
+	nowMs := s.clock().UnixMilli()
+	obj, err := protocol.SealSigned(protocol.SignKindChannelMessage, leafPriv, protocol.ChannelMessagePayload{
+		MessageID: msgID,
+		ChannelID: channelID,
+		Text:      text,
+		SentAtMs:  nowMs,
+	})
+	if err != nil {
+		return MessageView{}, err
+	}
+	var res struct {
+		ChannelSeq   uint64 `cbor:"channel_seq"`
+		ServerTimeMs int64  `cbor:"server_time_ms"`
+	}
+	err = conn.Call(ctx, protocol.MethodMessageSend, protocol.MessageSendParams{
+		ChannelID:  channelID,
+		TargetLeaf: targetLeaf,
+		Object:     obj,
+	}, &res)
+	if err != nil {
+		return MessageView{}, err
+	}
+	row, _, err := s.persistDelta(ctx, serverID, protocol.DeltaFrame{
+		ChannelID:    channelID,
+		ChannelSeq:   res.ChannelSeq,
+		ServerTimeMs: res.ServerTimeMs,
+		TargetLeaf:   targetLeaf,
+		Object:       obj,
+	})
+	if err != nil {
+		return MessageView{}, err
+	}
+	return toMessageView(row), nil
+}
+
+func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [16]byte) (int, uint64, error) {
+	ch, err := s.store.getChannel(ctx, serverID, channelID)
+	if err != nil {
+		return 0, 0, err
+	}
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return 0, 0, err
+	}
+	var snap protocol.SyncSnapshotResult
+	err = conn.Call(ctx, protocol.MethodChannelSync, struct {
+		ChannelID [16]byte `cbor:"ch"`
+		LeafPub   []byte   `cbor:"leaf"`
+		SinceSeq  uint64   `cbor:"since"`
+	}{
+		ChannelID: channelID,
+		LeafPub:   ch.LeafPub,
+		SinceSeq:  ch.LastSeq,
+	}, &snap)
+	if err != nil {
+		return 0, 0, err
+	}
+	insertedCount := 0
+	for _, d := range snap.Deltas {
+		_, inserted, err := s.persistDelta(ctx, serverID, d)
+		if err != nil {
+			return insertedCount, snap.AtSeq, err
+		}
+		if inserted {
+			insertedCount++
+		}
+	}
+	_ = s.store.updateChannelSeq(ctx, serverID, channelID, snap.AtSeq)
+	s.bus.Publish(Event{
+		Type:   EventSynced,
+		TimeMs: s.clock().UnixMilli(),
+		Data: map[string]any{
+			"serverId":  serverID,
+			"channelId": hex.EncodeToString(channelID[:]),
+			"atSeq":     snap.AtSeq,
+			"inserted":  insertedCount,
+		},
+	})
+	return insertedCount, snap.AtSeq, nil
+}
+
+func (s *Service) ListServers(ctx context.Context) ([]ServerView, error) {
+	rows, err := s.store.listServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ServerView, 0, len(rows))
+	for _, r := range rows {
+		conn := s.conns[r.ServerID]
+		out = append(out, ServerView{
+			ServerID:   r.ServerID,
+			ServerPub:  hex.EncodeToString(r.ServerPub),
+			HostServer: r.HostServer,
+			WSURL:      r.WSURL,
+			RootPub:    hex.EncodeToString(r.RootPub),
+			Connected:  conn != nil && conn.IsConnected(),
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) ListChannels(ctx context.Context, serverID string) ([]ChannelView, error) {
+	rows, err := s.store.listChannels(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChannelView, 0, len(rows))
+	for _, ch := range rows {
+		out = append(out, ChannelView{
+			ServerID:   ch.ServerID,
+			ChannelID:  hex.EncodeToString(ch.ChannelID[:]),
+			HostServer: ch.HostServer,
+			Slug:       ch.Slug,
+			Kind:       ch.Kind,
+			Title:      ch.Title,
+			LeafPub:    hex.EncodeToString(ch.LeafPub),
+			LastSeq:    ch.LastSeq,
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) ListMessages(ctx context.Context, serverID string, channelID [16]byte) ([]MessageView, error) {
+	rows, err := s.store.listMessages(ctx, serverID, channelID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MessageView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, toMessageView(r))
+	}
+	return out, nil
+}
+
+func toMessageView(r MessageRow) MessageView {
+	var target string
+	if len(r.TargetLeaf) > 0 {
+		target = hex.EncodeToString(r.TargetLeaf)
+	}
+	return MessageView{
+		ServerID:     r.ServerID,
+		ChannelID:    hex.EncodeToString(r.ChannelID[:]),
+		MessageID:    hex.EncodeToString(r.MessageID[:]),
+		ChannelSeq:   r.ChannelSeq,
+		ServerTimeMs: r.ServerTimeMs,
+		SenderLeaf:   hex.EncodeToString(r.SenderLeaf),
+		TargetLeaf:   target,
+		Kind:         r.Kind,
+		Text:         r.Text,
+	}
+}
+
+func hexEqual(a, b []byte) bool {
+	return hex.EncodeToString(a) == hex.EncodeToString(b)
+}
