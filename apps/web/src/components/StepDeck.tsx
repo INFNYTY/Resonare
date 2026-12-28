@@ -52,7 +52,7 @@ export function StepDeck({ stepIndex, direction, totalSteps, stepLabels, childre
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       setExiting(null);
-    }, 260);
+    }, 130);
     return () => {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);

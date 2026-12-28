@@ -198,11 +198,11 @@ func TestPhase1EndToEndRestartSyncAndGapTolerance(t *testing.T) {
 		t.Fatalf("create private channel: %v", err)
 	}
 
-	resolvedPub, err := bob.ResolveChannel(ctx, srvViewA.ServerID, "#ai.agents@home.local")
+	resolvedPub, err := bob.ResolveChannel(ctx, srvViewA.ServerID, "#ai.agents@home.local", "")
 	if err != nil || resolvedPub.ChannelID != pubCh.ChannelID {
 		t.Fatalf("bob resolve public failed: %+v (%v)", resolvedPub, err)
 	}
-	if _, err := bob.ResolveChannel(ctx, srvViewA.ServerID, "#ops.core@home.local"); err == nil {
+	if _, err := bob.ResolveChannel(ctx, srvViewA.ServerID, "#ops.core@home.local", ""); err == nil {
 		t.Fatal("expected private channel resolve without token to fail")
 	}
 	privAddr := (protocol.ChannelAddress{
@@ -211,7 +211,7 @@ func TestPhase1EndToEndRestartSyncAndGapTolerance(t *testing.T) {
 		Token:      privCh.JoinToken,
 		Private:    true,
 	}).String()
-	resolvedPriv, err := bob.ResolveChannel(ctx, srvViewA.ServerID, privAddr)
+	resolvedPriv, err := bob.ResolveChannel(ctx, srvViewA.ServerID, privAddr, "")
 	if err != nil || resolvedPriv.ChannelID != privCh.ChannelID {
 		t.Fatalf("bob resolve private with token failed: %+v (%v)", resolvedPriv, err)
 	}

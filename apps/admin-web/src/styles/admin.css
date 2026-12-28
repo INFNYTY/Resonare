@@ -210,3 +210,30 @@
   color: var(--rsr-status-danger);
   border-color: var(--rsr-border-strong);
 }
+
+.rsr-tooltip {
+  position: fixed;
+  z-index: 180;
+  max-width: min(320px, calc(100vw - 20px));
+  padding: 6px 11px;
+  border-radius: var(--rsr-radius-ctrl);
+  background: color-mix(in srgb, var(--rsr-bg-surface) 94%, var(--rsr-bg-elevated));
+  border: 1px solid var(--rsr-border-strong);
+  box-shadow: var(--rsr-shadow-md), inset 0 -1.5px 0 var(--rsr-brand-blue);
+  backdrop-filter: blur(10px);
+  color: var(--rsr-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  word-break: break-word;
+  pointer-events: none;
+}
+
+.rsr-tooltip-bottom {
+  box-shadow: var(--rsr-shadow-md), inset 0 1.5px 0 var(--rsr-brand-pink);
+}
+
+.rsr-tooltip-exit {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}

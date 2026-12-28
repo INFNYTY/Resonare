@@ -212,9 +212,10 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
       if (local) return local.displayName;
       const contact = snap.contacts.find((c) => c.leafPub === pub);
       if (contact?.displayName) return contact.displayName;
+      if (snap.peerNames[pub]) return snap.peerNames[pub];
       return pub.slice(0, 8);
     },
-    [snap.leaves, snap.contacts],
+    [snap.leaves, snap.contacts, snap.peerNames],
   );
 
   const channelDisplayTitle = useCallback(
@@ -346,7 +347,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   return (
     <div className={shellClasses}>
       <nav className="app-rail">
-        <div className="app-rail-logo" title={t("brand.name")}>
+        <div className="app-rail-logo" data-tooltip={t("brand.name")}>
           <Logo size={26} />
         </div>
 
@@ -356,7 +357,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
             type="button"
             className={`app-rail-btn ${snap.activeTab === tab.id ? "app-rail-btn-active" : ""}`}
             onClick={() => chatStore.setActiveTab(tab.id)}
-            title={tab.label}
+            data-tooltip={tab.label}
           >
             {tab.icon}
             {tab.badge > 0 && <span className="app-rail-badge">{tab.badge > 99 ? "99+" : tab.badge}</span>}
@@ -371,27 +372,27 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
             type="button"
             className={`app-rail-btn app-rail-server ${srv.serverId === snap.activeServerId ? "app-rail-server-active" : ""}`}
             onClick={() => void chatStore.selectServer(srv.serverId)}
-            title={srv.hostServer}
+            data-tooltip={srv.hostServer}
           >
             {(srv.hostServer || "S").slice(0, 2).toUpperCase()}
             <span className={`app-rail-dot ${srv.connected ? "app-rail-dot-on" : "app-rail-dot-off"}`} />
           </button>
         ))}
 
-        <button type="button" className="app-rail-btn" onClick={() => chatStore.setModal("server")} title={t("nav.addServer")}>
+        <button type="button" className="app-rail-btn" onClick={() => chatStore.setModal("server")} data-tooltip={t("nav.addServer")}>
           <IconPlus size={18} />
         </button>
 
         <div className="app-rail-spacer" />
 
-        <button type="button" className="app-rail-btn" onClick={chatStore.toggleLocale} title={t("wb.locale.switch")}>
+        <button type="button" className="app-rail-btn" onClick={chatStore.toggleLocale} data-tooltip={t("wb.locale.switch")}>
           <IconGlobe size={18} />
         </button>
         <button
           type="button"
           className="app-rail-btn"
           onClick={chatStore.toggleTheme}
-          title={snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}
+          data-tooltip={snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}
         >
           {snap.theme === "light" ? <IconMoon size={18} /> : <IconSun size={18} />}
         </button>
@@ -414,7 +415,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
               type="button"
               className="rsr-btn app-icon-round"
               onClick={() => chatStore.setModal("channel")}
-              title={t("nav.newChannel")}
+              data-tooltip={t("nav.newChannel")}
               aria-label={t("nav.newChannel")}
             >
               <IconPlus size={17} />
@@ -547,7 +548,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                     type="button"
                     className={`rsr-btn app-icon-round ${snap.inspectorOpen ? "rsr-btn-accent" : ""}`}
                     onClick={() => chatStore.setInspectorOpen(!snap.inspectorOpen)}
-                    title={t("wb.header.details")}
+                    data-tooltip={t("wb.header.details")}
                     aria-label={t("wb.header.details")}
                   >
                     <IconInfo size={18} />
@@ -856,7 +857,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
 
                     <div className="app-composer-row">
                       {isDM ? (
-                        <span className="app-composer-dm-leaf" title={leafName(activeChannel.leafPub)}>
+                        <span className="app-composer-dm-leaf" data-tooltip={leafName(activeChannel.leafPub)}>
                           {leafName(activeChannel.leafPub)}
                         </span>
                       ) : (
@@ -904,7 +905,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                             setStickerOpen((v) => !v);
                           }}
                           aria-label={t("sticker.title")}
-                          title={t("sticker.title")}
+                          data-tooltip={t("sticker.title")}
                         >
                           <IconSticker size={17} />
                         </button>
@@ -929,7 +930,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                                     <button
                                       type="button"
                                       className="app-sticker-cell"
-                                      title={stk.alt || t("sticker.alt")}
+                                      data-tooltip={stk.alt || t("sticker.alt")}
                                       onClick={() => {
                                         setStickerOpen(false);
                                         void chatStore.sendSticker(stk.sha256).catch(chatStore.showError);
@@ -941,7 +942,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                                       type="button"
                                       className="app-sticker-unfav"
                                       aria-label={t("sticker.remove")}
-                                      title={t("sticker.remove")}
+                                      data-tooltip={t("sticker.remove")}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         void chatStore.setStickerFavorite(stk.sha256, false).catch(chatStore.showError);

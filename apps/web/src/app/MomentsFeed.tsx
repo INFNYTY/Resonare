@@ -49,6 +49,7 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
     if (local) return local.displayName;
     const contact = snap.contacts.find((c) => c.leafPub === pub);
     if (contact?.displayName) return contact.displayName;
+    if (snap.peerNames[pub]) return snap.peerNames[pub];
     return pub.slice(0, 8);
   };
 

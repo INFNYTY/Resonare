@@ -56,8 +56,9 @@ type ServerView struct {
 }
 
 type MemberView struct {
-	LeafPub string `json:"leafPub"`
-	Role    string `json:"role"`
+	LeafPub     string `json:"leafPub"`
+	Role        string `json:"role"`
+	DisplayName string `json:"displayName,omitempty"`
 }
 
 type CardView struct {
@@ -71,6 +72,7 @@ type DMView struct {
 	ServerID     string `json:"serverId"`
 	ChannelID    string `json:"channelId"`
 	PeerLeaf     string `json:"peerLeaf"`
+	PeerName     string `json:"peerName,omitempty"`
 	PeerAgreePub string `json:"peerAgreePub,omitempty"`
 	State        string `json:"state"`
 	HasKey       bool   `json:"hasKey"`
@@ -142,6 +144,7 @@ type Service struct {
 	conns     map[string]*ServerConn
 	members   map[string][]MemberView
 	peerAgree map[string][]byte
+	peerNames map[string]string
 }
 
 func Open(ctx context.Context, cfg Config) (*Service, error) {
@@ -250,6 +253,7 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 		conns:     make(map[string]*ServerConn),
 		members:   make(map[string][]MemberView),
 		peerAgree: make(map[string][]byte),
+		peerNames: make(map[string]string),
 	}, nil
 }
 
@@ -619,6 +623,10 @@ func (s *Service) handleIncomingEvent(serverID string, ev protocol.ServerEvent) 
 			if len(data.InitiatorAgreePub) == crypto.X25519KeySize {
 				s.cachePeerAgreePub(data.InitiatorLeaf, data.InitiatorAgreePub)
 			}
+			initName := verifySignedProfileName(data.InitiatorLeaf, data.InitiatorProfile)
+			if initName != "" {
+				s.cachePeerName(data.InitiatorLeaf, initName)
+			}
 			out := map[string]any{
 				"serverId":      serverID,
 				"channelId":     hex.EncodeToString(data.ChannelID[:]),
@@ -628,6 +636,9 @@ func (s *Service) handleIncomingEvent(serverID string, ev protocol.ServerEvent) 
 			}
 			if len(data.InitiatorAgreePub) > 0 {
 				out["initiatorAgreePub"] = hex.EncodeToString(data.InitiatorAgreePub)
+			}
+			if initName != "" {
+				out["initiatorName"] = initName
 			}
 			s.bus.Publish(Event{Type: EventDMRequest, TimeMs: nowMs, Data: out})
 		}
@@ -830,6 +841,21 @@ func (s *Service) RegisterLeafOnServer(ctx context.Context, serverID string, lea
 	if raw, err := protocol.MarshalCBOR(&cosigned); err == nil {
 		_ = s.store.upsertLeafRegistration(ctx, serverID, leafPub, raw, s.clock().UnixMilli())
 	}
+	if name := strings.TrimSpace(leafRow.DisplayName); name != "" {
+		rev := leafRow.Revision
+		if rev == 0 {
+			rev = 1
+		}
+		if profObj, pErr := protocol.SealSigned(protocol.SignKindProfile, leafPriv, protocol.ProfilePayload{
+			Revision:    rev,
+			DisplayName: name,
+			UpdatedAtMs: s.clock().UnixMilli(),
+		}); pErr == nil {
+			if conn.Call(ctx, protocol.MethodProfileUpdate, protocol.ProfileUpdateParams{Profile: profObj}, nil) == nil && leafRow.Revision == 0 {
+				_ = s.store.updateLeafProfile(ctx, leafPub, name, rev)
+			}
+		}
+	}
 	return &cosigned, nil
 }
 
@@ -885,13 +911,20 @@ func (s *Service) CreateChannel(ctx context.Context, serverID string, leafPub []
 	return info, nil
 }
 
-func (s *Service) ResolveChannel(ctx context.Context, serverID, address string) (protocol.ChannelInfo, error) {
+func (s *Service) ResolveChannel(ctx context.Context, serverID, address, token string) (protocol.ChannelInfo, error) {
 	conn, err := s.getConn(serverID)
 	if err != nil {
 		return protocol.ChannelInfo{}, err
 	}
+	normalized := strings.TrimSpace(address)
+	if normalized != "" && !strings.HasPrefix(normalized, protocol.PublicChannelPrefix) && !strings.Contains(normalized, "://") {
+		normalized = protocol.PublicChannelPrefix + normalized
+	}
 	var info protocol.ChannelInfo
-	err = conn.Call(ctx, protocol.MethodChannelResolve, protocol.ChannelResolveParams{Address: address}, &info)
+	err = conn.Call(ctx, protocol.MethodChannelResolve, protocol.ChannelResolveParams{
+		Address: normalized,
+		Token:   strings.TrimSpace(token),
+	}, &info)
 	return info, err
 }
 
@@ -911,6 +944,13 @@ func (s *Service) JoinChannel(ctx context.Context, serverID string, leafPub []by
 	if err != nil {
 		return 0, err
 	}
+	boundLeaf := leafPub
+	lastSeq := res.JoinedSeq
+	if existing, getErr := s.store.getChannel(ctx, serverID, info.ChannelID); getErr == nil && len(existing.LeafPub) > 0 {
+		boundLeaf = existing.LeafPub
+	} else if info.Kind == protocol.ChannelKindPersonal {
+		lastSeq = 0
+	}
 	_ = s.store.upsertChannel(ctx, ChannelRow{
 		ServerID:   serverID,
 		ChannelID:  info.ChannelID,
@@ -918,8 +958,8 @@ func (s *Service) JoinChannel(ctx context.Context, serverID string, leafPub []by
 		Slug:       info.Slug,
 		Kind:       info.Kind,
 		Title:      info.Title,
-		LeafPub:    leafPub,
-		LastSeq:    res.JoinedSeq,
+		LeafPub:    boundLeaf,
+		LastSeq:    lastSeq,
 	})
 	return res.JoinedSeq, nil
 }
@@ -1066,9 +1106,14 @@ func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [1
 				s.cachePeerAgreePub(m.LeafPub, idPayload.AgreementPub)
 			}
 		}
+		name := verifySignedProfileName(m.LeafPub, m.Profile)
+		if name != "" {
+			s.cachePeerName(m.LeafPub, name)
+		}
 		memViews = append(memViews, MemberView{
-			LeafPub: hex.EncodeToString(m.LeafPub),
-			Role:    m.Role,
+			LeafPub:     hex.EncodeToString(m.LeafPub),
+			Role:        m.Role,
+			DisplayName: name,
 		})
 	}
 	s.mu.Lock()

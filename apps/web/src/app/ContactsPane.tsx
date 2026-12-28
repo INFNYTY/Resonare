@@ -20,6 +20,7 @@ export function ContactsPane({ snap, t }: ContactsPaneProps) {
     if (contact?.displayName) return contact.displayName;
     const local = snap.leaves.find((l) => l.leafPub === pub);
     if (local?.displayName) return local.displayName;
+    if (snap.peerNames[pub]) return snap.peerNames[pub];
     return pub.slice(0, 14);
   };
 
@@ -140,7 +141,7 @@ export function ContactsPane({ snap, t }: ContactsPaneProps) {
             <div className="app-group-heading">{t("contactsModal.pending")}</div>
             <div className="app-list-card">
               {snap.pendingDMRequests.map((req) => {
-                const name = peerLabel(req.initiatorLeaf);
+                const name = req.initiatorName || peerLabel(req.initiatorLeaf);
                 const host = serverLabel(req.serverId);
                 return (
                   <div key={`${req.serverId ?? ""}:${req.channelId}`} className="app-list-row">

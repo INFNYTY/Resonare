@@ -1520,9 +1520,10 @@ func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, view
 		return 0, false, nil, nil, err
 	}
 
+	var chKind string
 	var atSeq int64
-	seqQuery := fmt.Sprintf(`SELECT next_seq FROM channels WHERE channel_id = %s`, a.p(1))
-	if err := tx.QueryRowContext(ctx, seqQuery, channelID[:]).Scan(&atSeq); err != nil {
+	seqQuery := fmt.Sprintf(`SELECT kind, next_seq FROM channels WHERE channel_id = %s`, a.p(1))
+	if err := tx.QueryRowContext(ctx, seqQuery, channelID[:]).Scan(&chKind, &atSeq); err != nil {
 		return 0, false, nil, nil, err
 	}
 
@@ -1553,7 +1554,7 @@ func (a *Adapter) ReadSyncSnapshot(ctx context.Context, channelID [16]byte, view
 	}
 
 	floor := int64(sinceSeq)
-	if joinedSeq > floor {
+	if chKind != protocol.ChannelKindPersonal && joinedSeq > floor {
 		floor = joinedSeq
 	}
 	if limit <= 0 {

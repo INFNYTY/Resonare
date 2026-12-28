@@ -805,8 +805,12 @@ func (st *sessionState) handleChannelResolve(req *protocol.RPCRequest) {
 		return
 	}
 	if ch.Kind == protocol.ChannelKindPrivate {
-		h := crypto.HashToken([]byte(addr.Token))
-		if !addr.Private || subtle.ConstantTimeCompare(h[:], ch.JoinTokenHash) != 1 {
+		tok := strings.TrimSpace(addr.Token)
+		if tok == "" {
+			tok = strings.TrimSpace(params.Token)
+		}
+		h := crypto.HashToken([]byte(tok))
+		if tok == "" || subtle.ConstantTimeCompare(h[:], ch.JoinTokenHash) != 1 {
 			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "invalid private channel token")
 			return
 		}

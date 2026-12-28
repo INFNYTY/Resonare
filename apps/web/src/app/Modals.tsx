@@ -94,6 +94,8 @@ function ChannelModal({ snap, t }: ModalsProps) {
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
   const [createdToken, setCreatedToken] = useState("");
+  const [createdSlug, setCreatedSlug] = useState("");
+  const [createdHost, setCreatedHost] = useState("");
   const [busy, setBusy] = useState(false);
   const customSlugPresence = usePresence(showCustomSlug && kind === "public", 160);
 
@@ -124,6 +126,8 @@ function ChannelModal({ snap, t }: ModalsProps) {
       );
       if (res.joinToken) {
         setCreatedToken(res.joinToken);
+        setCreatedSlug(res.slug);
+        setCreatedHost(res.hostServer);
         goStep(2);
       } else {
         chatStore.setModal(null);
@@ -278,34 +282,63 @@ function ChannelModal({ snap, t }: ModalsProps) {
             </div>
           )}
 
-          {step === 2 && (
-            <div className="app-wizard-slide">
-              <div className="app-inspector-section">
-                <div className="app-inspector-label">{t("channelModal.createdToken")}</div>
-                <code className="rsr-mono" style={{ wordBreak: "break-all" }}>{createdToken}</code>
+          {step === 2 && (() => {
+            const fullLink = createdSlug && createdHost
+              ? `rson://ch/${createdSlug}@${createdHost}?t=${encodeURIComponent(createdToken)}`
+              : createdToken;
+            return (
+              <div className="app-wizard-slide">
+                {createdSlug && (
+                  <div className="app-inspector-section">
+                    <div className="app-inspector-label">{t("channelModal.createdFreq")}</div>
+                    <code className="rsr-mono" style={{ wordBreak: "break-all" }}>#{createdSlug}{createdHost ? `@${createdHost}` : ""}</code>
+                  </div>
+                )}
+                <div className="app-inspector-section">
+                  <div className="app-inspector-label">{t("channelModal.createdToken")}</div>
+                  <code className="rsr-mono" style={{ wordBreak: "break-all" }}>{createdToken}</code>
+                </div>
+                {createdSlug && createdHost && (
+                  <div className="app-inspector-section">
+                    <div className="app-inspector-label">{t("channelModal.createdLink")}</div>
+                    <code className="rsr-mono" style={{ wordBreak: "break-all" }}>{fullLink}</code>
+                  </div>
+                )}
+                <div className="app-wizard-actions">
+                  <button
+                    type="button"
+                    className="rsr-btn app-btn-lg"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(createdToken);
+                      chatStore.showToast(t("common.copied"));
+                    }}
+                  >
+                    {t("channelModal.copyToken")}
+                  </button>
+                  {createdSlug && createdHost && (
+                    <button
+                      type="button"
+                      className="rsr-btn app-btn-lg"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(fullLink);
+                        chatStore.showToast(t("common.copied"));
+                      }}
+                    >
+                      {t("channelModal.copyLink")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="rsr-btn rsr-btn-accent app-btn-lg"
+                    style={{ flex: 1 }}
+                    onClick={() => chatStore.setModal(null)}
+                  >
+                    {t("common.done")}
+                  </button>
+                </div>
               </div>
-              <div className="app-wizard-actions">
-                <button
-                  type="button"
-                  className="rsr-btn app-btn-lg"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(createdToken);
-                    chatStore.showToast(t("common.copied"));
-                  }}
-                >
-                  {t("common.copy")}
-                </button>
-                <button
-                  type="button"
-                  className="rsr-btn rsr-btn-accent app-btn-lg"
-                  style={{ flex: 1 }}
-                  onClick={() => chatStore.setModal(null)}
-                >
-                  {t("common.done")}
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </StepDeck>
       ) : (
         <div className="app-wizard-slide">

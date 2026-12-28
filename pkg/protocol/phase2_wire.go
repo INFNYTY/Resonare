@@ -189,11 +189,12 @@ type AdminAlertEvent struct {
 }
 
 type DMRequestEvent struct {
-	ChannelID         [16]byte `cbor:"ch"`
-	InitiatorLeaf     []byte   `cbor:"from"`
-	InitiatorAgreePub []byte   `cbor:"fap,omitempty"`
-	TargetLeaf        []byte   `cbor:"to"`
-	ExpiresAtMs       int64    `cbor:"exp"`
+	ChannelID         [16]byte      `cbor:"ch"`
+	InitiatorLeaf     []byte        `cbor:"from"`
+	InitiatorAgreePub []byte        `cbor:"fap,omitempty"`
+	InitiatorProfile  *SignedObject `cbor:"ip,omitempty"`
+	TargetLeaf        []byte        `cbor:"to"`
+	ExpiresAtMs       int64         `cbor:"exp"`
 }
 
 type DMStateEvent struct {

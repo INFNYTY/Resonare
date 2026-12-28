@@ -314,6 +314,7 @@ func (s *Service) Handler() http.Handler {
 		var req struct {
 			ServerID string `json:"serverId"`
 			Address  string `json:"address"`
+			Token    string `json:"token"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -322,7 +323,7 @@ func (s *Service) Handler() http.Handler {
 		if !s.requireServerAccess(w, r, req.ServerID) {
 			return
 		}
-		info, err := s.ResolveChannel(r.Context(), req.ServerID, req.Address)
+		info, err := s.ResolveChannel(r.Context(), req.ServerID, req.Address, req.Token)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return

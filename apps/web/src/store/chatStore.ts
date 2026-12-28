@@ -98,6 +98,7 @@ export interface MessageView {
 export interface MemberView {
   leafPub: string;
   role: string;
+  displayName?: string;
 }
 
 export interface ContactView {
@@ -111,6 +112,7 @@ export interface DMView {
   serverId: string;
   channelId: string;
   peerLeaf: string;
+  peerName?: string;
   peerAgreePub?: string;
   state: string;
   hasKey: boolean;
@@ -120,6 +122,7 @@ export interface PendingDMRequest {
   serverId?: string;
   channelId: string;
   initiatorLeaf: string;
+  initiatorName?: string;
   targetLeaf: string;
   expiresAtMs: number;
 }
@@ -185,6 +188,7 @@ export interface ChatSnapshot {
   channels: ChannelView[];
   messagesByChannel: Record<string, MessageView[]>;
   membersByChannel: Record<string, MemberView[]>;
+  peerNames: Record<string, string>;
   unreadByChannel: Record<string, number>;
   dms: DMView[];
   contacts: ContactView[];
@@ -394,6 +398,7 @@ class ChatStore {
       channels: [],
       messagesByChannel: {},
       membersByChannel: {},
+      peerNames: {},
       unreadByChannel: {},
       dms: [],
       contacts: [],
@@ -593,6 +598,7 @@ class ChatStore {
       channels: [],
       messagesByChannel: {},
       membersByChannel: {},
+      peerNames: {},
       unreadByChannel: {},
       dms: [],
       contacts: [],
@@ -718,6 +724,13 @@ class ChatStore {
       (r) => r.expiresAtMs <= 0 || r.expiresAtMs > nowMs,
     );
 
+    const nextPeerNames: Record<string, string> = { ...this.state.peerNames };
+    for (const d of dms ?? []) {
+      if (d.peerLeaf && d.peerName) {
+        nextPeerNames[d.peerLeaf] = d.peerName;
+      }
+    }
+
     this.emit({
       roots: roots ?? [],
       leaves: leaves ?? [],
@@ -725,6 +738,7 @@ class ChatStore {
       channels: channels ?? [],
       messagesByChannel: prunedMsgs,
       membersByChannel: prunedMems,
+      peerNames: nextPeerNames,
       unreadByChannel: prunedUnread,
       pendingAttachments: keptAttachments,
       pendingDMRequests,
@@ -762,9 +776,16 @@ class ChatStore {
         }),
       );
       if (epoch === this.refreshEpoch && (Object.keys(batchMsgs).length > 0 || Object.keys(batchMems).length > 0)) {
+        const mergedNames: Record<string, string> = { ...this.state.peerNames };
+        for (const list of Object.values(batchMems)) {
+          for (const m of list) {
+            if (m.leafPub && m.displayName) mergedNames[m.leafPub] = m.displayName;
+          }
+        }
         this.emit({
           messagesByChannel: { ...this.state.messagesByChannel, ...batchMsgs },
           membersByChannel: { ...this.state.membersByChannel, ...batchMems },
+          peerNames: mergedNames,
         });
       }
     }
@@ -861,9 +882,11 @@ class ChatStore {
       return;
     }
     if (type === "dm.request") {
+      const initName = typeof data.initiatorName === "string" ? data.initiatorName.trim() : "";
       const req: PendingDMRequest = {
         channelId: bytesToHex(data.channelId ?? data.ChannelID),
         initiatorLeaf: bytesToHex(data.initiatorLeaf ?? data.InitiatorLeaf),
+        initiatorName: initName || undefined,
         targetLeaf: bytesToHex(data.targetLeaf ?? data.TargetLeaf),
         expiresAtMs: Number(data.expiresAtMs ?? data.ExpiresAtMs ?? 0),
         serverId: String(data.serverId ?? "") || this.state.activeServerId,
@@ -872,7 +895,13 @@ class ChatStore {
         (r) => r.channelId === req.channelId && (r.serverId ?? "") === (req.serverId ?? ""),
       );
       if (req.channelId && !dup) {
-        this.emit({ pendingDMRequests: [...this.state.pendingDMRequests, req] });
+        const nextPeerNames = initName && req.initiatorLeaf
+          ? { ...this.state.peerNames, [req.initiatorLeaf]: initName }
+          : this.state.peerNames;
+        this.emit({
+          pendingDMRequests: [...this.state.pendingDMRequests, req],
+          peerNames: nextPeerNames,
+        });
       }
       return;
     }
@@ -960,9 +989,16 @@ class ChatStore {
         }),
       );
       if (this.state.activeServerId === serverId && Object.keys(batchMsgs).length > 0) {
+        const mergedNames: Record<string, string> = { ...this.state.peerNames };
+        for (const list of Object.values(batchMems)) {
+          for (const m of list) {
+            if (m.leafPub && m.displayName) mergedNames[m.leafPub] = m.displayName;
+          }
+        }
         this.emit({
           messagesByChannel: { ...this.state.messagesByChannel, ...batchMsgs },
           membersByChannel: { ...this.state.membersByChannel, ...batchMems },
+          peerNames: mergedNames,
         });
       }
     }
@@ -1162,9 +1198,14 @@ class ChatStore {
     const data = await this.fetchChannelData(serverId, channelId);
     if (!data) return;
     const key = channelKey(serverId, channelId);
+    const mergedNames: Record<string, string> = { ...this.state.peerNames };
+    for (const m of data.members) {
+      if (m.leafPub && m.displayName) mergedNames[m.leafPub] = m.displayName;
+    }
     this.emit({
       messagesByChannel: { ...this.state.messagesByChannel, [key]: data.msgs },
       membersByChannel: { ...this.state.membersByChannel, [key]: data.members },
+      peerNames: mergedNames,
     });
   };
 
@@ -1228,7 +1269,7 @@ class ChatStore {
   };
 
   createChannel = async (serverId: string, leafPub: string, slug: string, kind: string, title: string) => {
-    const res = await apiJSON<{ channelId: string; joinToken?: string }>("/api/channels", {
+    const res = await apiJSON<{ channelId: string; hostServer: string; slug: string; joinToken?: string }>("/api/channels", {
       method: "POST",
       body: JSON.stringify({ serverId, leafPub, slug, kind, title }),
     });
@@ -1239,6 +1280,18 @@ class ChatStore {
   };
 
   resolveAndJoinChannel = async (serverId: string, leafPub: string, address: string, token: string) => {
+    let cleanAddr = address.trim();
+    let cleanToken = token.trim();
+    if (!cleanToken && cleanAddr.startsWith("rson://")) {
+      try {
+        cleanToken = new URL(cleanAddr).searchParams.get("t")?.trim() ?? "";
+      } catch {
+        cleanToken = "";
+      }
+    }
+    if (cleanAddr && !cleanAddr.startsWith("#") && !cleanAddr.includes("://")) {
+      cleanAddr = `#${cleanAddr}`;
+    }
     const info = await apiJSON<{
       channelId: string;
       hostServer: string;
@@ -1247,7 +1300,7 @@ class ChatStore {
       title: string;
     }>("/api/channels/resolve", {
       method: "POST",
-      body: JSON.stringify({ serverId, address }),
+      body: JSON.stringify({ serverId, address: cleanAddr, token: cleanToken }),
     });
     await apiJSON("/api/channels/join", {
       method: "POST",
@@ -1259,7 +1312,7 @@ class ChatStore {
         slug: info.slug,
         kind: info.kind,
         title: info.title,
-        token,
+        token: cleanToken,
       }),
     });
     await this.refreshAll();

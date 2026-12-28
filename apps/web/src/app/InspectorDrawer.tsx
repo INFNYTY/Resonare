@@ -13,6 +13,36 @@ interface InspectorProps {
 
 type ConfirmAction = null | { kind: "leave" } | { kind: "destroyDM" } | { kind: "ban"; leafPub: string };
 
+function roleRank(role: string): number {
+  if (role === "owner") return 3;
+  if (role === "admin") return 2;
+  return 1;
+}
+
+function resolveActorRole(
+  snap: ChatSnapshot,
+  viewChannel: ChannelView,
+  members: MemberView[],
+): { actorLeaf: string; myRole: string } {
+  const myLeafSet = new Set(snap.leaves.map((l) => l.leafPub));
+  let bestLeaf = viewChannel.leafPub;
+  let bestRole = members.find((m) => m.leafPub === viewChannel.leafPub)?.role ?? "member";
+  let bestRank = roleRank(bestRole);
+  for (const m of members) {
+    if (!myLeafSet.has(m.leafPub)) continue;
+    const rank = roleRank(m.role);
+    if (
+      rank > bestRank ||
+      (rank === bestRank && m.leafPub === viewChannel.leafPub)
+    ) {
+      bestRank = rank;
+      bestLeaf = m.leafPub;
+      bestRole = m.role;
+    }
+  }
+  return { actorLeaf: bestLeaf, myRole: bestRole };
+}
+
 function roleLabel(role: string, t: Translator): string {
   if (role === "owner") return t("inspector.roleOwner");
   if (role === "admin") return t("inspector.roleAdmin");
@@ -44,7 +74,8 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
   const pol = server?.policy;
   const retentionHours = pol && pol.ret_sec > 0 ? Math.round(pol.ret_sec / 3600) : 0;
   const dmE2EEActive = isDM && (pol?.dm_e2ee ?? true);
-  const myRole = viewMembers.find((m) => m.leafPub === viewChannel.leafPub)?.role ?? "member";
+  const myLeafSet = new Set(snap.leaves.map((l) => l.leafPub));
+  const { actorLeaf, myRole } = resolveActorRole(snap, viewChannel, viewMembers);
   const isOwner = myRole === "owner";
   const canBan = isOwner || myRole === "admin";
 
@@ -53,6 +84,9 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
     if (local) return local.displayName;
     const contact = snap.contacts.find((c) => c.leafPub === pub);
     if (contact?.displayName) return contact.displayName;
+    if (snap.peerNames[pub]) return snap.peerNames[pub];
+    const mem = viewMembers.find((m) => m.leafPub === pub);
+    if (mem?.displayName) return mem.displayName;
     return pub.slice(0, 12);
   };
 
@@ -114,14 +148,17 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
             <div className="app-inspector-label">{t("inspector.members", { count: String(viewMembers.length) })}</div>
             {viewMembers.map((m) => {
               const muted = snap.mutedLeaves.includes(m.leafPub);
-              const isSelf = m.leafPub === viewChannel.leafPub;
+              const isSelf = myLeafSet.has(m.leafPub);
               return (
                 <div key={m.leafPub} className="app-member-row">
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <div
+                      data-tooltip-auto=""
+                      style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                    >
                       {labelForLeaf(m.leafPub)}
                     </div>
-                    <div className="rsr-mono" style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>
+                    <div className="rsr-mono" data-tooltip={m.leafPub} style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>
                       {roleLabel(m.role, t)} · {m.leafPub.slice(0, 8)}
                     </div>
                   </div>
@@ -138,7 +175,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
                         <button
                           type="button"
                           className="rsr-btn app-btn-sm"
-                          onClick={() => void chatStore.setRole(m.leafPub, m.role === "admin" ? "member" : "admin", viewChannel.leafPub).catch(chatStore.showError)}
+                          onClick={() => void chatStore.setRole(m.leafPub, m.role === "admin" ? "member" : "admin", actorLeaf).catch(chatStore.showError)}
                         >
                           {m.role === "admin" ? t("inspector.setMember") : t("inspector.setAdmin")}
                         </button>
@@ -167,7 +204,7 @@ export function InspectorDrawer({ snap, server, channel, members, t }: Inspector
                           onClick={() => {
                             const target = confirm.leafPub;
                             setConfirm(null);
-                            void chatStore.banLeaf(target, viewChannel.leafPub).catch(chatStore.showError);
+                            void chatStore.banLeaf(target, actorLeaf).catch(chatStore.showError);
                           }}
                         >
                           {t("common.confirm")}

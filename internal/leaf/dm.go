@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"strings"
 
 	"github.com/INFNYTY/resonare/pkg/crypto"
 	"github.com/INFNYTY/resonare/pkg/protocol"
@@ -99,6 +100,49 @@ func (s *Service) cachePeerAgreePub(leafPub, agreePub []byte) {
 	}
 	s.peerAgree[hex.EncodeToString(leafPub)] = append([]byte(nil), agreePub...)
 	s.mu.Unlock()
+}
+
+func (s *Service) cachePeerName(leafPub []byte, name string) {
+	clean := strings.TrimSpace(name)
+	if len(leafPub) == 0 || clean == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.peerNames == nil {
+		s.peerNames = make(map[string]string)
+	}
+	s.peerNames[hex.EncodeToString(leafPub)] = clean
+	s.mu.Unlock()
+}
+
+func (s *Service) lookupPeerName(ctx context.Context, leafPub []byte) string {
+	if len(leafPub) == 0 {
+		return ""
+	}
+	if l, err := s.store.getLeaf(ctx, leafPub); err == nil && strings.TrimSpace(l.DisplayName) != "" {
+		return strings.TrimSpace(l.DisplayName)
+	}
+	if c, err := s.store.getContact(ctx, leafPub); err == nil && strings.TrimSpace(c.DisplayName) != "" {
+		return strings.TrimSpace(c.DisplayName)
+	}
+	s.mu.RLock()
+	name := s.peerNames[hex.EncodeToString(leafPub)]
+	s.mu.RUnlock()
+	return name
+}
+
+func verifySignedProfileName(leafPub []byte, prof *protocol.SignedObject) string {
+	if prof == nil || len(leafPub) == 0 || prof.Kind != protocol.SignKindProfile {
+		return ""
+	}
+	if !bytes.Equal(prof.Signer, leafPub) || protocol.VerifySigned(prof) != nil {
+		return ""
+	}
+	var payload protocol.ProfilePayload
+	if protocol.UnmarshalCBOR(prof.Payload, &payload) != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.DisplayName)
 }
 
 func (s *Service) RequestDM(ctx context.Context, serverID string, initiatorLeaf, targetLeaf, targetAgreePub []byte) (protocol.DMRequestResult, error) {
@@ -472,6 +516,7 @@ func (s *Service) ListDMs(ctx context.Context) ([]DMView, error) {
 			ServerID:     r.ServerID,
 			ChannelID:    hex.EncodeToString(r.ChannelID[:]),
 			PeerLeaf:     hex.EncodeToString(r.PeerLeaf),
+			PeerName:     s.lookupPeerName(ctx, r.PeerLeaf),
 			PeerAgreePub: agree,
 			State:        r.State,
 			HasKey:       len(r.SealedKey) > 0,

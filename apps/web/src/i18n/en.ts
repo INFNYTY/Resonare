@@ -214,6 +214,10 @@ export const en: Record<MessageKey, string> = {
   "channelModal.joinToken": "Access code (private channels)",
   "channelModal.resolveJoin": "Tune In",
   "channelModal.createdToken": "Private channel created. Access code:",
+  "channelModal.createdFreq": "Frequency slug:",
+  "channelModal.createdLink": "Full invite link (paste to tune in directly):",
+  "channelModal.copyLink": "Copy Invite Link",
+  "channelModal.copyToken": "Copy Code",
 
   "serverModal.title": "Connect Relay",
   "serverModal.selectRoot": "Bind License",

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Logo } from "./components/Logo";
+import { TooltipLayer } from "./components/TooltipLayer";
 import { createAdminTranslator, type AdminTranslator } from "./i18n";
 import { adminStore, type AdminPolicy, type AdminSnapshot, type AdminTab } from "./store/adminStore";
 
@@ -31,6 +32,7 @@ export function App() {
         <LoginView snap={snap} t={t} />
         <footer className="adm-footer">{t("legal.notice")}</footer>
         {snap.toast && <div className="adm-toast">{snap.toast}</div>}
+        <TooltipLayer />
       </div>
     );
   }
@@ -90,6 +92,7 @@ export function App() {
 
       <footer className="adm-footer">{t("legal.notice")}</footer>
       {snap.toast && <div className="adm-toast">{snap.toast}</div>}
+      <TooltipLayer />
     </div>
   );
 }
@@ -185,7 +188,7 @@ function OverviewTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
         </div>
         <div className="adm-kv">
           <span style={{ color: "var(--rsr-text-muted)" }}>{t("overview.serverPub")}</span>
-          <code className="rsr-mono" style={{ cursor: "pointer" }} onClick={() => copyText(st.serverPub, t)}>
+          <code className="rsr-mono" data-tooltip={st.serverPub} style={{ cursor: "pointer" }} onClick={() => copyText(st.serverPub, t)}>
             {st.serverPub}
           </code>
         </div>
@@ -287,7 +290,7 @@ function InvitesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
             return (
               <div key={inv.inviteId} className="adm-list-row">
                 <div className="adm-between">
-                  <code className="rsr-mono" style={{ cursor: "pointer" }} onClick={() => copyText(inv.inviteId, t)}>
+                  <code className="rsr-mono" data-tooltip={inv.inviteId} style={{ cursor: "pointer" }} onClick={() => copyText(inv.inviteId, t)}>
                     {inv.inviteId}
                   </code>
                   <div className="adm-row">
@@ -349,7 +352,7 @@ function IdentitiesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator })
           <div key={rt.rootPub} className="adm-list-row">
             <div className="adm-between">
               <div className="adm-row">
-                <code className="rsr-mono" style={{ cursor: "pointer" }} onClick={() => copyText(rt.rootPub, t)}>
+                <code className="rsr-mono" data-tooltip={rt.rootPub} style={{ cursor: "pointer" }} onClick={() => copyText(rt.rootPub, t)}>
                   {rt.rootPub.slice(0, 24)}…
                 </code>
                 <span className={rt.online ? "rsr-badge rsr-badge-ok" : "rsr-badge"}>
@@ -382,7 +385,7 @@ function IdentitiesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator })
             {rt.leaves.length > 0 && (
               <div className="adm-row" style={{ gap: 6 }}>
                 {rt.leaves.map((lf) => (
-                  <code key={lf.leafPub} className="rsr-badge rsr-mono" style={{ cursor: "pointer" }} onClick={() => copyText(lf.leafPub, t)}>
+                  <code key={lf.leafPub} className="rsr-badge rsr-mono" data-tooltip={lf.leafPub} style={{ cursor: "pointer" }} onClick={() => copyText(lf.leafPub, t)}>
                     {lf.leafPub.slice(0, 14)} ({lf.status})
                   </code>
                 ))}

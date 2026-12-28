@@ -102,10 +102,18 @@ func (st *sessionState) handleDMRequest(req *protocol.RPCRequest) {
 	}
 
 	if !blocked {
+		var initProf *protocol.SignedObject
+		if prof, pErr := st.srv.cfg.Store.GetProfile(st.ctx, params.InitiatorLeaf); pErr == nil {
+			var sp protocol.SignedObject
+			if protocol.UnmarshalCBOR(prof.SignedProfileBytes, &sp) == nil {
+				initProf = &sp
+			}
+		}
 		if raw, err := encodeEventFrame(protocol.EventDMRequest, protocol.DMRequestEvent{
 			ChannelID:         chID,
 			InitiatorLeaf:     params.InitiatorLeaf,
 			InitiatorAgreePub: initLeafRec.AgreementPub,
+			InitiatorProfile:  initProf,
 			TargetLeaf:        params.TargetLeaf,
 			ExpiresAtMs:       expiresAtMs,
 		}); err == nil {

@@ -137,6 +137,7 @@ type ChannelCreateParams struct {
 
 type ChannelResolveParams struct {
 	Address string `cbor:"addr"`
+	Token   string `cbor:"tok,omitempty"`
 }
 
 type ChannelJoinParams struct {

@@ -84,7 +84,7 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
               type="button"
               className="rsr-btn app-btn-sm"
               onClick={chatStore.toggleTheme}
-              title={snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}
+              data-tooltip={snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}
             >
               {snap.theme === "light" ? <IconMoon size={14} /> : <IconSun size={14} />}
             </button>

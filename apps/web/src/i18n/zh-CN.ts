@@ -212,6 +212,10 @@ export const zhCN = {
   "channelModal.joinToken": "接入密匙（私密频道必填）",
   "channelModal.resolveJoin": "调频加入",
   "channelModal.createdToken": "私密频道已创建，接入密匙：",
+  "channelModal.createdFreq": "频点标识：",
+  "channelModal.createdLink": "完整邀请口令（直接粘贴即可调频加入）：",
+  "channelModal.copyLink": "复制邀请口令",
+  "channelModal.copyToken": "复制密匙",
 
   "serverModal.title": "连入中继台",
   "serverModal.selectRoot": "绑定执照",

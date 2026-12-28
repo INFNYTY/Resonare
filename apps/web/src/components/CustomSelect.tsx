@@ -265,7 +265,7 @@ export function CustomSelect({
         onClick={toggle}
         onKeyDown={onKeyDown}
         disabled={disabled}
-        title={title}
+        data-tooltip={title}
         aria-haspopup="listbox"
         aria-expanded={open}
       >

@@ -13,6 +13,12 @@ interface ProfileSheetProps {
   onClose: () => void;
 }
 
+function roleRank(role: string): number {
+  if (role === "owner") return 3;
+  if (role === "admin") return 2;
+  return 1;
+}
+
 function roleLabel(role: string, t: Translator): string {
   if (role === "owner") return t("inspector.roleOwner");
   if (role === "admin") return t("inspector.roleAdmin");
@@ -39,11 +45,24 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
   if (!mounted || !activeLeafPub) return null;
 
   const isSelf = snap.leaves.some((l) => l.leafPub === activeLeafPub);
+  const myLeafSet = new Set(snap.leaves.map((l) => l.leafPub));
   const localLeaf = snap.leaves.find((l) => l.leafPub === activeLeafPub);
   const contact = snap.contacts.find((c) => c.leafPub === activeLeafPub);
-  const displayName = localLeaf?.displayName || contact?.displayName || activeLeafPub.slice(0, 10);
-  const targetRole = members.find((m) => m.leafPub === activeLeafPub)?.role ?? "member";
-  const myRole = channel ? members.find((m) => m.leafPub === channel.leafPub)?.role ?? "member" : "member";
+  const memMatch = members.find((m) => m.leafPub === activeLeafPub);
+  const displayName = localLeaf?.displayName || contact?.displayName || snap.peerNames[activeLeafPub] || memMatch?.displayName || activeLeafPub.slice(0, 10);
+  const targetRole = memMatch?.role ?? "member";
+  let actorLeaf = channel?.leafPub ?? "";
+  let myRole = channel ? members.find((m) => m.leafPub === channel.leafPub)?.role ?? "member" : "member";
+  let bestRank = roleRank(myRole);
+  for (const m of members) {
+    if (!myLeafSet.has(m.leafPub)) continue;
+    const rank = roleRank(m.role);
+    if (rank > bestRank || (rank === bestRank && channel && m.leafPub === channel.leafPub)) {
+      bestRank = rank;
+      actorLeaf = m.leafPub;
+      myRole = m.role;
+    }
+  }
   const isOwner = myRole === "owner";
   const canBan = isOwner || myRole === "admin";
   const isDM = channel?.kind === "dm";
@@ -174,7 +193,7 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
                 className="rsr-btn app-btn-lg"
                 onClick={() => {
                   void chatStore
-                    .setRole(activeLeafPub, targetRole === "admin" ? "member" : "admin", channel.leafPub)
+                    .setRole(activeLeafPub, targetRole === "admin" ? "member" : "admin", actorLeaf)
                     .catch(chatStore.showError);
                   onClose();
                 }}
@@ -197,7 +216,7 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
                       className="rsr-btn app-btn-sm app-btn-danger"
                       onClick={() => {
                         setConfirmKind(null);
-                        void chatStore.banLeaf(activeLeafPub, channel.leafPub).catch(chatStore.showError);
+                        void chatStore.banLeaf(activeLeafPub, actorLeaf).catch(chatStore.showError);
                         onClose();
                       }}
                     >

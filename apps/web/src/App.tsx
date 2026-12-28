@@ -4,6 +4,7 @@ import { Modals } from "./app/Modals";
 import { OnboardingView } from "./app/OnboardingView";
 import { leafClient, type WsStatus } from "./client/leafClient";
 import { Logo } from "./components/Logo";
+import { TooltipLayer } from "./components/TooltipLayer";
 import { useLastValue, usePresence } from "./hooks/usePresence";
 import { createTranslator } from "./i18n";
 import { chatStore } from "./store/chatStore";
@@ -25,12 +26,27 @@ export function App() {
   const [view, setView] = useState<"chat" | "workbench" | "poc">(initialView);
 
   if (view === "workbench") {
-    return <WorkbenchHost onOpenPoc={() => setView("poc")} />;
+    return (
+      <>
+        <WorkbenchHost onOpenPoc={() => setView("poc")} />
+        <TooltipLayer />
+      </>
+    );
   }
   if (view === "poc") {
-    return <PocHost onBack={() => setView("workbench")} />;
+    return (
+      <>
+        <PocHost onBack={() => setView("workbench")} />
+        <TooltipLayer />
+      </>
+    );
   }
-  return <ChatHost />;
+  return (
+    <>
+      <ChatHost />
+      <TooltipLayer />
+    </>
+  );
 }
 
 function ChatHost() {
