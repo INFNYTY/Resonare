@@ -94,6 +94,8 @@ export interface AdminSnapshot {
 type Listener = () => void;
 
 const TOKEN_KEY = "resonare_admin_token";
+const ADMIN_THEME_KEY = "resonare_admin_theme";
+const ADMIN_LOCALE_KEY = "resonare_admin_locale";
 
 class AdminStore {
   private listeners = new Set<Listener>();
@@ -102,12 +104,22 @@ class AdminStore {
 
   constructor() {
     const saved = sessionStorage.getItem(TOKEN_KEY) ?? "";
+    let theme: ThemeMode = "light";
+    let locale: Locale = "zh-CN";
+    try {
+      if (localStorage.getItem(ADMIN_THEME_KEY) === "dark") theme = "dark";
+      if (localStorage.getItem(ADMIN_LOCALE_KEY) === "en") locale = "en";
+    } catch {
+      void 0;
+    }
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.lang = locale;
     this.state = {
       token: saved,
       authenticated: false,
       loading: false,
-      theme: "light",
-      locale: "zh-CN",
+      theme,
+      locale,
       tab: "overview",
       status: null,
       invites: [],
@@ -148,12 +160,22 @@ class AdminStore {
   toggleTheme = () => {
     const next: ThemeMode = this.state.theme === "light" ? "dark" : "light";
     document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem(ADMIN_THEME_KEY, next);
+    } catch {
+      void 0;
+    }
     this.emit({ theme: next });
   };
 
   toggleLocale = () => {
     const next: Locale = this.state.locale === "zh-CN" ? "en" : "zh-CN";
     document.documentElement.lang = next;
+    try {
+      localStorage.setItem(ADMIN_LOCALE_KEY, next);
+    } catch {
+      void 0;
+    }
     this.emit({ locale: next });
   };
 

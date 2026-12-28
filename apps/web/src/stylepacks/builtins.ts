@@ -28,6 +28,10 @@ export const BUILTIN_STYLE_PACKS: InstalledStylePack[] = [
           "--rsr-radius-bubble": "18px",
           "--rsr-radius-card": "16px",
         },
+        typography: {
+          "--rsr-font-sans": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif",
+          "--rsr-font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+        },
       },
       cards: [],
     },

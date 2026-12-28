@@ -218,12 +218,30 @@ function mergeStylePacks(
 }
 
 const LEAF_TOKEN_KEY = "resonare_leaf_token";
+const LEAF_THEME_KEY = "resonare_theme";
+const LEAF_LOCALE_KEY = "resonare_locale";
 
 function getStoredLeafToken(): string {
   try {
     return sessionStorage.getItem(LEAF_TOKEN_KEY) ?? "";
   } catch {
     return "";
+  }
+}
+
+function getStoredTheme(): ThemeMode {
+  try {
+    return localStorage.getItem(LEAF_THEME_KEY) === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function getStoredLocale(): Locale {
+  try {
+    return localStorage.getItem(LEAF_LOCALE_KEY) === "en" ? "en" : "zh-CN";
+  } catch {
+    return "zh-CN";
   }
 }
 
@@ -256,7 +274,11 @@ class ChatStore {
   private state: ChatSnapshot;
 
   constructor() {
-    const initialResolved = resolveStylePacks(BUILTIN_STYLE_PACKS, {}, "light");
+    const theme = getStoredTheme();
+    const locale = getStoredLocale();
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.lang = locale;
+    const initialResolved = resolveStylePacks(BUILTIN_STYLE_PACKS, {}, theme);
     this.state = {
       initialized: false,
       loading: false,
@@ -264,8 +286,8 @@ class ChatStore {
       authEnabled: false,
       authenticated: true,
       authToken: getStoredLeafToken(),
-      theme: "light",
-      locale: "zh-CN",
+      theme,
+      locale,
       roots: [],
       leaves: [],
       servers: [],
@@ -344,6 +366,11 @@ class ChatStore {
   toggleTheme = () => {
     const next: ThemeMode = this.state.theme === "light" ? "dark" : "light";
     document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem(LEAF_THEME_KEY, next);
+    } catch {
+      void 0;
+    }
     const resolved = this.applyStyles(this.state.stylePacks, this.state.styleSlotPrefs, next);
     this.emit({ theme: next, resolvedStyle: resolved });
   };
@@ -351,6 +378,11 @@ class ChatStore {
   toggleLocale = () => {
     const next: Locale = this.state.locale === "zh-CN" ? "en" : "zh-CN";
     document.documentElement.lang = next;
+    try {
+      localStorage.setItem(LEAF_LOCALE_KEY, next);
+    } catch {
+      void 0;
+    }
     this.emit({ locale: next });
   };
 

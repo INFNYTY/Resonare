@@ -78,6 +78,7 @@ func wrapWithWebFS(webFS fs.FS, apiHandler http.Handler) http.Handler {
 		}
 		switch {
 		case strings.HasSuffix(rel, ".html"):
+			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		case strings.HasSuffix(rel, ".js"):
 			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")

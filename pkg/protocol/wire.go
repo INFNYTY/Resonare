@@ -76,12 +76,12 @@ type AuthResult struct {
 }
 
 type ServerPolicyPayload struct {
-	Version               uint64 `cbor:"v"`
-	AllowDME2EE           bool   `cbor:"dm_e2ee"`
-	RequireBotDeclaration bool   `cbor:"bot_decl"`
-	AllowPublicCreate     bool   `cbor:"pub_create"`
-	BufferRetentionSec    int64  `cbor:"ret_sec"`
-	UpdatedAtMs           int64  `cbor:"ts"`
+	Version               uint64 `cbor:"v" json:"v"`
+	AllowDME2EE           bool   `cbor:"dm_e2ee" json:"dm_e2ee"`
+	RequireBotDeclaration bool   `cbor:"bot_decl" json:"bot_decl"`
+	AllowPublicCreate     bool   `cbor:"pub_create" json:"pub_create"`
+	BufferRetentionSec    int64  `cbor:"ret_sec" json:"ret_sec"`
+	UpdatedAtMs           int64  `cbor:"ts" json:"ts"`
 }
 
 type InviteRedeemParams struct {

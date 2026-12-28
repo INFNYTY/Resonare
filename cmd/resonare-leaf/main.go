@@ -35,6 +35,7 @@ func staticWebHandler(webDir string, apiHandler http.Handler) http.Handler {
 			fsrv.ServeHTTP(w, r)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, filepath.Join(absDir, "index.html"))
 	})
 }

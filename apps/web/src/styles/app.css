@@ -762,6 +762,18 @@
   border-color: var(--rsr-brand-blue);
 }
 
+.app-input[type="file"]::file-selector-button {
+  border: 1px solid var(--rsr-border-strong);
+  background: var(--rsr-bg-elevated);
+  color: var(--rsr-text-primary);
+  border-radius: var(--rsr-radius-ctrl);
+  padding: 5px 10px;
+  margin-right: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .app-tabs {
   display: flex;
   gap: 6px;
@@ -818,9 +830,10 @@
 
 .app-toast {
   position: fixed;
+  top: 72px;
   right: 20px;
-  bottom: 20px;
   z-index: 60;
+  max-width: min(420px, calc(100vw - 40px));
   padding: 10px 16px;
   border-radius: var(--rsr-radius-ctrl);
   background: var(--rsr-bg-surface);
