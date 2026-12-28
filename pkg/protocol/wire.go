@@ -144,12 +144,13 @@ type ChannelLeaveParams struct {
 }
 
 type ChannelMessagePayload struct {
-	MessageID [16]byte `cbor:"mid"`
-	ChannelID [16]byte `cbor:"ch"`
-	Text      string   `cbor:"txt"`
-	ReplyTo   []byte   `cbor:"re,omitempty"`
-	Mentions  [][]byte `cbor:"men,omitempty"`
-	SentAtMs  int64    `cbor:"ts"`
+	MessageID     [16]byte   `cbor:"mid"`
+	ChannelID     [16]byte   `cbor:"ch"`
+	Text          string     `cbor:"txt"`
+	ReplyTo       []byte     `cbor:"re,omitempty"`
+	Mentions      [][]byte   `cbor:"men,omitempty"`
+	AttachmentIDs [][16]byte `cbor:"att,omitempty"`
+	SentAtMs      int64      `cbor:"ts"`
 }
 
 type MessageSendParams struct {
