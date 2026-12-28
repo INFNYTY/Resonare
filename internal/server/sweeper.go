@@ -35,14 +35,18 @@ func (sw *Sweeper) SweepOnce(ctx context.Context) (int64, int64, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	invites, err := sw.store.DeleteExpiredInvites(ctx, nowMs)
+	_, err = sw.store.DeleteExpiredInvites(ctx, nowMs)
 	if err != nil {
 		return deltas, 0, err
 	}
 	expiredMedia, err := sw.store.DeleteExpiredMediaObjects(ctx, nowMs)
-	if err == nil && sw.media != nil {
-		for _, obj := range expiredMedia {
-			_ = sw.media.Delete(ctx, obj.StorageKey)
+	var deletedMedia int64
+	if err == nil {
+		deletedMedia = int64(len(expiredMedia))
+		if sw.media != nil {
+			for _, obj := range expiredMedia {
+				_ = sw.media.Delete(ctx, obj.StorageKey)
+			}
 		}
 	}
 	expiredDMs, err := sw.store.SweepExpiredDMSessions(ctx, nowMs)
@@ -65,7 +69,7 @@ func (sw *Sweeper) SweepOnce(ctx context.Context) (int64, int64, error) {
 	if sw.bridge != nil {
 		sw.bridge.PurgeExpired(nowMs)
 	}
-	return deltas, invites, nil
+	return deltas, deletedMedia, nil
 }
 
 func (sw *Sweeper) Run(ctx context.Context) {

@@ -773,7 +773,7 @@ func (st *sessionState) handleMessageSend(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "channel not found")
 		return
 	}
-	if ch.Kind == protocol.ChannelKindPersonal && mem.Role != protocol.MemberRoleOwner {
+	if ch.Kind == protocol.ChannelKindPersonal && mem.Role != protocol.MemberRoleOwner && !isPersonalFeedComment(params.Object) {
 		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "only owner can post to personal feed")
 		return
 	}
@@ -951,6 +951,17 @@ func (st *sessionState) handleChannelSync(req *protocol.RPCRequest) {
 		Members:   summaries,
 		Deltas:    outDeltas,
 	})
+}
+
+func isPersonalFeedComment(obj *protocol.SignedObject) bool {
+	if obj == nil || obj.Kind != protocol.SignKindChannelMessage {
+		return false
+	}
+	var payload protocol.ChannelMessagePayload
+	if err := protocol.UnmarshalCBOR(obj.Payload, &payload); err != nil {
+		return false
+	}
+	return len(payload.ReplyTo) > 0
 }
 
 var _ = ed25519.PublicKeySize
