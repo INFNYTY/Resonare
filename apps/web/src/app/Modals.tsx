@@ -495,6 +495,10 @@ function BackupModal({ snap, t }: ModalsProps) {
   const [rootScope, setRootScope] = useState("");
   const [importPass, setImportPass] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [peerAddr, setPeerAddr] = useState("");
+  const [pairCode, setPairCode] = useState("");
+  const [pairNonce, setPairNonce] = useState("");
+  const [pairRespId, setPairRespId] = useState("");
 
   const handleExport = async () => {
     try {
@@ -548,6 +552,55 @@ function BackupModal({ snap, t }: ModalsProps) {
         <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!file || !importPass} onClick={() => void handleImport()}>
           {t("backupModal.importBtn")}
         </button>
+      </section>
+
+      <section className="app-inspector-section">
+        <div className="app-between">
+          <span className="app-inspector-label">{t("lan.title")}</span>
+          <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.startLANPairing().catch(chatStore.showError)}>
+            {t("lan.startPair")}
+          </button>
+        </div>
+        {snap.lanPairing && (
+          <div className="rsr-mono" style={{ fontSize: 11.5, color: "var(--rsr-text-secondary)", wordBreak: "break-all" }}>
+            {t("lan.pairCode", { code: snap.lanPairing.code })} · id={snap.lanPairing.instanceId} · nonce={snap.lanPairing.nonce}
+          </div>
+        )}
+        <input className="app-input" value={peerAddr} onChange={(e) => setPeerAddr(e.target.value)} placeholder={t("lan.peerAddr")} />
+        <div className="app-row">
+          <input className="app-input" style={{ flex: 1 }} value={pairCode} onChange={(e) => setPairCode(e.target.value)} placeholder={t("lan.codeInput")} />
+          <input className="app-input" style={{ flex: 1 }} value={pairRespId} onChange={(e) => setPairRespId(e.target.value)} placeholder={t("lan.responderId")} />
+          <input className="app-input" style={{ flex: 1 }} value={pairNonce} onChange={(e) => setPairNonce(e.target.value)} placeholder={t("lan.nonceInput")} />
+        </div>
+        <button
+          type="button"
+          className="rsr-btn app-btn-sm"
+          disabled={!peerAddr.trim() || !pairCode.trim() || !pairRespId.trim() || !pairNonce.trim()}
+          onClick={() => void chatStore.completeLANPairing(peerAddr.trim(), pairCode.trim(), pairNonce.trim(), pairRespId.trim()).catch(chatStore.showError)}
+        >
+          {t("lan.pairBtn")}
+        </button>
+        {snap.lanPeers.length === 0 ? (
+          <div style={{ fontSize: 12, color: "var(--rsr-text-muted)" }}>{t("lan.noPeers")}</div>
+        ) : (
+          snap.lanPeers.map((p) => (
+            <div key={p.peerId} className="app-between">
+              <code className="rsr-mono">{p.label} · {p.addr}</code>
+              <button
+                type="button"
+                className="rsr-btn rsr-btn-accent app-btn-sm"
+                onClick={() =>
+                  void chatStore
+                    .syncLANPeer(p.peerId)
+                    .then((r) => chatStore.showToast(t("lan.syncDone", { roots: String(r.matchedRoots), messages: String(r.messages) })))
+                    .catch(chatStore.showError)
+                }
+              >
+                {t("lan.syncBtn")}
+              </button>
+            </div>
+          ))
+        )}
       </section>
     </>
   );

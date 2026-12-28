@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"flag"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -42,6 +44,8 @@ func main() {
 	dataDir := flag.String("data-dir", "./leaf-data", "local data directory")
 	passphrase := flag.String("passphrase", "", "vault passphrase (when RESONARE_LEAF_KEY is unset)")
 	webDir := flag.String("web-dir", os.Getenv("RESONARE_WEB_DIR"), "optional static web client directory")
+	lanDiscovery := flag.Bool("lan-discovery", false, "enable privacy-safe LAN thin broadcast discovery")
+	lanPort := flag.Int("lan-port", leaf.DefaultLANBroadcastPort, "LAN UDP discovery port")
 	flag.Parse()
 
 	var masterKey []byte
@@ -65,6 +69,19 @@ func main() {
 		log.Fatalf("open leaf service: %v", err)
 	}
 	defer svc.Close()
+
+	if *lanDiscovery {
+		_, portStr, err := net.SplitHostPort(*addr)
+		apiPort := 8080
+		if err == nil {
+			if p, pErr := strconv.Atoi(portStr); pErr == nil && p > 0 {
+				apiPort = p
+			}
+		}
+		if err := svc.StartLANDiscovery(ctx, *lanPort, uint16(apiPort)); err != nil {
+			log.Printf("lan discovery disabled: %v", err)
+		}
+	}
 
 	handler := svc.Handler()
 	if *webDir != "" {

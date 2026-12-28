@@ -255,4 +255,23 @@ export const en: Record<MessageKey, string> = {
   "toast.registered": "Leaf registered on current server",
   "toast.contactSaved": "Contact card saved",
   "toast.styleSaved": "Style pack settings saved",
+
+  "auth.title": "Sign in to Leaf Service",
+  "auth.subtitle": "This leaf service has multi-user authentication enabled. Sign in to continue.",
+  "auth.username": "Username",
+  "auth.password": "Password",
+  "auth.login": "Sign In",
+  "auth.logout": "Sign Out",
+
+  "lan.title": "LAN Peer Sync",
+  "lan.startPair": "Generate Pairing Code",
+  "lan.pairCode": "Pairing code: {code}",
+  "lan.peerAddr": "Peer URL (e.g. http://192.168.1.10:8080)",
+  "lan.codeInput": "6-char code",
+  "lan.nonceInput": "Nonce",
+  "lan.responderId": "Peer Instance ID",
+  "lan.pairBtn": "Pair",
+  "lan.syncBtn": "Sync Shared Roots",
+  "lan.syncDone": "Synced: {roots} roots / {messages} new messages",
+  "lan.noPeers": "No paired LAN peers yet",
 };

@@ -209,6 +209,35 @@ func (s *localStore) migrate(ctx context.Context) error {
 			slot TEXT PRIMARY KEY,
 			pack_id TEXT NOT NULL
 		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS local_users (
+			username TEXT PRIMARY KEY,
+			password_salt BLOB NOT NULL,
+			password_hash BLOB NOT NULL,
+			role TEXT NOT NULL,
+			allowed_roots_json TEXT NOT NULL,
+			created_ms INTEGER NOT NULL
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS local_sessions (
+			token_hash BLOB PRIMARY KEY,
+			username TEXT NOT NULL REFERENCES local_users(username) ON DELETE CASCADE,
+			expires_at_ms INTEGER NOT NULL,
+			created_ms INTEGER NOT NULL
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS paired_peers (
+			peer_id TEXT PRIMARY KEY,
+			peer_pub BLOB NOT NULL,
+			addr TEXT NOT NULL,
+			label TEXT NOT NULL,
+			auto_sync INTEGER NOT NULL DEFAULT 0,
+			last_sync_ms INTEGER NOT NULL DEFAULT 0,
+			created_ms INTEGER NOT NULL
+		) STRICT`,
+		`CREATE TABLE IF NOT EXISTS lan_instance (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			instance_id BLOB NOT NULL,
+			pub_key BLOB NOT NULL,
+			sealed_priv BLOB NOT NULL
+		) STRICT`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -792,4 +821,189 @@ func (s *localStore) listStyleSlotPrefs(ctx context.Context) (map[string]string,
 		out[slot] = packID
 	}
 	return out, rows.Err()
+}
+
+type LocalUserRow struct {
+	Username         string
+	PasswordSalt     []byte
+	PasswordHash     []byte
+	Role             string
+	AllowedRootsJSON string
+	CreatedMs        int64
+}
+
+type LocalSessionRow struct {
+	TokenHash   []byte
+	Username    string
+	ExpiresAtMs int64
+	CreatedMs   int64
+}
+
+type PairedPeerRow struct {
+	PeerID     string
+	PeerPub    []byte
+	Addr       string
+	Label      string
+	AutoSync   bool
+	LastSyncMs int64
+	CreatedMs  int64
+}
+
+type LANInstanceRow struct {
+	InstanceID [16]byte
+	PubKey     []byte
+	SealedPriv []byte
+}
+
+func (s *localStore) countLocalUsers(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM local_users`).Scan(&n)
+	return n, err
+}
+
+func (s *localStore) insertLocalUser(ctx context.Context, u LocalUserRow) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO local_users (username, password_salt, password_hash, role, allowed_roots_json, created_ms)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		u.Username, u.PasswordSalt, u.PasswordHash, u.Role, u.AllowedRootsJSON, u.CreatedMs,
+	)
+	return err
+}
+
+func (s *localStore) getLocalUser(ctx context.Context, username string) (LocalUserRow, error) {
+	var u LocalUserRow
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT username, password_salt, password_hash, role, allowed_roots_json, created_ms FROM local_users WHERE username = ?`,
+		username,
+	).Scan(&u.Username, &u.PasswordSalt, &u.PasswordHash, &u.Role, &u.AllowedRootsJSON, &u.CreatedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	return u, err
+}
+
+func (s *localStore) listLocalUsers(ctx context.Context) ([]LocalUserRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT username, password_salt, password_hash, role, allowed_roots_json, created_ms FROM local_users ORDER BY created_ms ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []LocalUserRow
+	for rows.Next() {
+		var u LocalUserRow
+		if err := rows.Scan(&u.Username, &u.PasswordSalt, &u.PasswordHash, &u.Role, &u.AllowedRootsJSON, &u.CreatedMs); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *localStore) insertLocalSession(ctx context.Context, sess LocalSessionRow) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO local_sessions (token_hash, username, expires_at_ms, created_ms) VALUES (?, ?, ?, ?)`,
+		sess.TokenHash, sess.Username, sess.ExpiresAtMs, sess.CreatedMs,
+	)
+	return err
+}
+
+func (s *localStore) getLocalSession(ctx context.Context, tokenHash []byte) (LocalSessionRow, error) {
+	var sess LocalSessionRow
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT token_hash, username, expires_at_ms, created_ms FROM local_sessions WHERE token_hash = ?`,
+		tokenHash,
+	).Scan(&sess.TokenHash, &sess.Username, &sess.ExpiresAtMs, &sess.CreatedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sess, ErrNotFound
+	}
+	return sess, err
+}
+
+func (s *localStore) deleteLocalSession(ctx context.Context, tokenHash []byte) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM local_sessions WHERE token_hash = ?`, tokenHash)
+	return err
+}
+
+func (s *localStore) getLANInstance(ctx context.Context) (LANInstanceRow, error) {
+	var row LANInstanceRow
+	var rawID []byte
+	err := s.db.QueryRowContext(ctx, `SELECT instance_id, pub_key, sealed_priv FROM lan_instance WHERE id = 1`).Scan(&rawID, &row.PubKey, &row.SealedPriv)
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, ErrNotFound
+	}
+	copy(row.InstanceID[:], rawID)
+	return row, err
+}
+
+func (s *localStore) putLANInstance(ctx context.Context, row LANInstanceRow) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO lan_instance (id, instance_id, pub_key, sealed_priv) VALUES (1, ?, ?, ?)
+		 ON CONFLICT (id) DO UPDATE SET instance_id = EXCLUDED.instance_id, pub_key = EXCLUDED.pub_key, sealed_priv = EXCLUDED.sealed_priv`,
+		row.InstanceID[:], row.PubKey, row.SealedPriv,
+	)
+	return err
+}
+
+func (s *localStore) upsertPairedPeer(ctx context.Context, p PairedPeerRow) error {
+	auto := int64(0)
+	if p.AutoSync {
+		auto = 1
+	}
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO paired_peers (peer_id, peer_pub, addr, label, auto_sync, last_sync_ms, created_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (peer_id) DO UPDATE SET
+		   peer_pub = EXCLUDED.peer_pub,
+		   addr = EXCLUDED.addr,
+		   label = EXCLUDED.label,
+		   auto_sync = EXCLUDED.auto_sync,
+		   last_sync_ms = MAX(paired_peers.last_sync_ms, EXCLUDED.last_sync_ms)`,
+		p.PeerID, p.PeerPub, p.Addr, p.Label, auto, p.LastSyncMs, p.CreatedMs,
+	)
+	return err
+}
+
+func (s *localStore) getPairedPeer(ctx context.Context, peerID string) (PairedPeerRow, error) {
+	var p PairedPeerRow
+	var auto int64
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT peer_id, peer_pub, addr, label, auto_sync, last_sync_ms, created_ms FROM paired_peers WHERE peer_id = ?`,
+		peerID,
+	).Scan(&p.PeerID, &p.PeerPub, &p.Addr, &p.Label, &auto, &p.LastSyncMs, &p.CreatedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	p.AutoSync = auto != 0
+	return p, err
+}
+
+func (s *localStore) listPairedPeers(ctx context.Context) ([]PairedPeerRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT peer_id, peer_pub, addr, label, auto_sync, last_sync_ms, created_ms FROM paired_peers ORDER BY created_ms ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PairedPeerRow
+	for rows.Next() {
+		var p PairedPeerRow
+		var auto int64
+		if err := rows.Scan(&p.PeerID, &p.PeerPub, &p.Addr, &p.Label, &auto, &p.LastSyncMs, &p.CreatedMs); err != nil {
+			return nil, err
+		}
+		p.AutoSync = auto != 0
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *localStore) updatePairedPeerSyncTime(ctx context.Context, peerID string, tsMs int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE paired_peers SET last_sync_ms = ? WHERE peer_id = ?`, tsMs, peerID)
+	return err
 }

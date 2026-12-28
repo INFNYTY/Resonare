@@ -22,11 +22,24 @@ const (
 	VaultLeafSignAAD      = "resonare-leaf-sign-key"
 	VaultLeafAgreeAAD     = "resonare-leaf-agree-key"
 	VaultDMKeyAAD         = "resonare-dm-key"
+	VaultLANKeyAAD        = "resonare-lan-key"
 
 	BackupMagic         = "RSONEXP2"
 	BackupFormatVersion = uint16(2)
 	BackupKDFName       = "argon2id-v1"
 	BackupCipherName    = "xchacha20-poly1305"
+
+	LANBeaconMagic          = "RSRLAN2"
+	LANBeaconVersion        = uint16(2)
+	DefaultLANBroadcastPort = 41920
+	DefaultLANPairingTTL    = 5 * time.Minute
+	DefaultLANDiscoverTTL   = 30 * time.Second
+	DefaultSessionTTL       = 7 * 24 * time.Hour
+	LANPairHMACContext      = "resonare/lan-pair/v2"
+	LANSyncSalt             = "resonare/lan-sync/v2"
+	LANSyncKeyInfo          = "lan-sync-aead-key"
+	LocalRoleAdmin          = "admin"
+	LocalRoleUser           = "user"
 
 	SyncBridgeSalt    = "resonare/sync-bridge/v2"
 	SyncBridgeKeyInfo = "sync-bridge-aead-key"
@@ -85,6 +98,18 @@ const (
 	PathAPIExportBackup      = "/api/export/backup"
 	PathAPIImportBackup      = "/api/import/backup"
 	PathAPIExportArchive     = "/api/export/archive"
+	PathAPIAuthStatus        = "/api/auth/status"
+	PathAPIAuthSetup         = "/api/auth/setup"
+	PathAPIAuthLogin         = "/api/auth/login"
+	PathAPIAuthLogout        = "/api/auth/logout"
+	PathAPIAuthUsers         = "/api/auth/users"
+	PathAPILANPeers          = "/api/lan/peers"
+	PathAPILANDiscovered     = "/api/lan/discovered"
+	PathAPILANPairStart      = "/api/lan/pair/start"
+	PathAPILANPairComplete   = "/api/lan/pair/complete"
+	PathAPILANSync           = "/api/lan/sync"
+	PathAPILANP2PPair        = "/api/lan/p2p/pair"
+	PathAPILANP2PSync        = "/api/lan/p2p/sync"
 )
 
 var (
@@ -97,4 +122,8 @@ var (
 	ErrInvalidBackup        = errors.New("leaf: invalid backup container")
 	ErrE2EEForbiddenByPolicy = errors.New("leaf: dm e2ee disabled by server policy")
 	ErrSyncOfferExpired     = errors.New("leaf: sync offer expired")
+	ErrUnauthorized         = errors.New("leaf: unauthorized")
+	ErrConflict             = errors.New("leaf: conflict")
+	ErrInvalidPairingCode   = errors.New("leaf: invalid pairing code")
+	ErrPeerNotPaired        = errors.New("leaf: peer not paired")
 )

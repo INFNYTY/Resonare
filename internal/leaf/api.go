@@ -49,6 +49,15 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		if u, ok := userFromContext(r.Context()); ok {
+			filtered := make([]RootView, 0, len(out))
+			for _, item := range out {
+				if u.CanAccessRoot(item.RootPub) {
+					filtered = append(filtered, item)
+				}
+			}
+			out = filtered
+		}
 		writeJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST "+PathAPIRoots, func(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +81,15 @@ func (s *Service) Handler() http.Handler {
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		if u, ok := userFromContext(r.Context()); ok {
+			filtered := make([]LeafView, 0, len(out))
+			for _, item := range out {
+				if u.CanAccessRoot(item.RootPub) {
+					filtered = append(filtered, item)
+				}
+			}
+			out = filtered
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
@@ -144,6 +162,15 @@ func (s *Service) Handler() http.Handler {
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		if u, ok := userFromContext(r.Context()); ok {
+			filtered := make([]ServerView, 0, len(out))
+			for _, item := range out {
+				if u.CanAccessRoot(item.RootPub) {
+					filtered = append(filtered, item)
+				}
+			}
+			out = filtered
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
@@ -1215,7 +1242,172 @@ func (s *Service) Handler() http.Handler {
 		_, _ = w.Write(raw)
 	})
 
-	return mux
+	mux.HandleFunc("GET "+PathAPIAuthStatus, func(w http.ResponseWriter, r *http.Request) {
+		enabled, err := s.AuthEnabled(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		var userPtr *LocalUserContext
+		if enabled {
+			if u, err := s.AuthenticateToken(r.Context(), extractBearerOrQueryToken(r)); err == nil {
+				userPtr = &u
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":       enabled,
+			"authenticated": !enabled || userPtr != nil,
+			"user":          userPtr,
+		})
+	})
+	mux.HandleFunc("POST "+PathAPIAuthSetup, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		sess, err := s.SetupAdminUser(r.Context(), req.Username, req.Password)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, sess)
+	})
+	mux.HandleFunc("POST "+PathAPIAuthLogin, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		sess, err := s.LoginLocalUser(r.Context(), req.Username, req.Password)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sess)
+	})
+	mux.HandleFunc("POST "+PathAPIAuthLogout, func(w http.ResponseWriter, r *http.Request) {
+		_ = s.LogoutToken(r.Context(), extractBearerOrQueryToken(r))
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET "+PathAPIAuthUsers, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.ListLocalUsers(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST "+PathAPIAuthUsers, func(w http.ResponseWriter, r *http.Request) {
+		if u, ok := userFromContext(r.Context()); ok && u.Role != LocalRoleAdmin {
+			writeErr(w, http.StatusForbidden, ErrUnauthorized)
+			return
+		}
+		var req struct {
+			Username     string   `json:"username"`
+			Password     string   `json:"password"`
+			Role         string   `json:"role"`
+			AllowedRoots []string `json:"allowedRoots"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.CreateLocalUser(r.Context(), req.Username, req.Password, req.Role, req.AllowedRoots); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("GET "+PathAPILANDiscovered, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.ListDiscoveredLANPeers())
+	})
+	mux.HandleFunc("GET "+PathAPILANPeers, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.ListPairedPeers(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST "+PathAPILANPairStart, func(w http.ResponseWriter, r *http.Request) {
+		sess, err := s.StartLANPairing(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sess)
+	})
+	mux.HandleFunc("POST "+PathAPILANPairComplete, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PeerAddr    string `json:"peerAddr"`
+			Code        string `json:"code"`
+			Nonce       string `json:"nonce"`
+			ResponderID string `json:"responderId"`
+			SelfAddr    string `json:"selfAddr"`
+			Label       string `json:"label"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		peer, err := s.CompleteLANPairing(r.Context(), req.PeerAddr, req.Code, req.Nonce, req.ResponderID, req.SelfAddr, req.Label)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, peer)
+	})
+	mux.HandleFunc("POST "+PathAPILANSync, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PeerID string `json:"peerId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		res, err := s.SyncWithLANPeer(r.Context(), req.PeerID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("POST "+PathAPILANP2PPair, func(w http.ResponseWriter, r *http.Request) {
+		var req lanPairRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		res, err := s.handleLANP2PPair(r.Context(), req)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("POST "+PathAPILANP2PSync, func(w http.ResponseWriter, r *http.Request) {
+		var req lanSyncRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		res, err := s.handleLANP2PSync(r.Context(), req)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+
+	return s.authMiddleware(mux)
 }
 
 func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {

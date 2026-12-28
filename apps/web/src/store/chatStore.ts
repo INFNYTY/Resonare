@@ -123,10 +123,30 @@ export interface BackupSummary {
   stylePacks: number;
 }
 
+export interface PairedPeerView {
+  peerId: string;
+  peerPub: string;
+  addr: string;
+  label: string;
+  autoSync: boolean;
+  lastSyncMs: number;
+  createdMs: number;
+}
+
+export interface LANPairingSession {
+  code: string;
+  instanceId: string;
+  nonce: string;
+  expiresAtMs: number;
+}
+
 export interface ChatSnapshot {
   initialized: boolean;
   loading: boolean;
   wsOpen: boolean;
+  authEnabled: boolean;
+  authenticated: boolean;
+  authToken: string;
   theme: ThemeMode;
   locale: Locale;
   roots: RootView[];
@@ -138,6 +158,8 @@ export interface ChatSnapshot {
   dms: DMView[];
   contacts: ContactView[];
   mutedLeaves: string[];
+  lanPeers: PairedPeerView[];
+  lanPairing: LANPairingSession | null;
   pendingDMRequests: PendingDMRequest[];
   stylePacks: InstalledStylePack[];
   styleSlotPrefs: Record<string, string>;
@@ -195,10 +217,22 @@ function mergeStylePacks(
   return Array.from(byId.values()).sort((a, b) => b.priority - a.priority || a.packId.localeCompare(b.packId));
 }
 
+const LEAF_TOKEN_KEY = "resonare_leaf_token";
+
+function getStoredLeafToken(): string {
+  try {
+    return sessionStorage.getItem(LEAF_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 async function apiJSON<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = getStoredLeafToken();
   const res = await fetch(url, {
     ...init,
     headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...(init?.headers ?? {}),
     },
@@ -227,6 +261,9 @@ class ChatStore {
       initialized: false,
       loading: false,
       wsOpen: false,
+      authEnabled: false,
+      authenticated: true,
+      authToken: getStoredLeafToken(),
       theme: "light",
       locale: "zh-CN",
       roots: [],
@@ -238,6 +275,8 @@ class ChatStore {
       dms: [],
       contacts: [],
       mutedLeaves: [],
+      lanPeers: [],
+      lanPairing: null,
       pendingDMRequests: [],
       stylePacks: BUILTIN_STYLE_PACKS,
       styleSlotPrefs: {},
@@ -327,17 +366,72 @@ class ChatStore {
   bootstrap = async () => {
     this.emit({ loading: true });
     try {
+      const auth = await apiJSON<{ enabled: boolean; authenticated: boolean }>("/api/auth/status").catch(() => ({
+        enabled: false,
+        authenticated: true,
+      }));
+      this.emit({ authEnabled: auth.enabled, authenticated: auth.authenticated });
+      if (auth.enabled && !auth.authenticated) {
+        return;
+      }
       await this.refreshAll();
     } catch (err) {
       this.showError(err);
     } finally {
       this.emit({ initialized: true, loading: false });
-      this.connectWS();
+      if (this.state.authenticated) {
+        this.connectWS();
+      }
     }
   };
 
+  login = async (username: string, password: string) => {
+    const sess = await apiJSON<{ token: string }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    sessionStorage.setItem(LEAF_TOKEN_KEY, sess.token);
+    this.emit({ authToken: sess.token, authenticated: true });
+    await this.refreshAll();
+    this.connectWS();
+  };
+
+  logout = async () => {
+    await apiJSON("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    sessionStorage.removeItem(LEAF_TOKEN_KEY);
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.emit({ authToken: "", authenticated: false, wsOpen: false });
+  };
+
+  startLANPairing = async () => {
+    const sess = await apiJSON<LANPairingSession>("/api/lan/pair/start", { method: "POST" });
+    this.emit({ lanPairing: sess });
+    return sess;
+  };
+
+  completeLANPairing = async (peerAddr: string, code: string, nonce: string, responderId: string) => {
+    const peer = await apiJSON<PairedPeerView>("/api/lan/pair/complete", {
+      method: "POST",
+      body: JSON.stringify({ peerAddr, code, nonce, responderId, selfAddr: window.location.origin }),
+    });
+    await this.refreshAll();
+    return peer;
+  };
+
+  syncLANPeer = async (peerId: string) => {
+    const res = await apiJSON<{ matchedRoots: number; messages: number }>("/api/lan/sync", {
+      method: "POST",
+      body: JSON.stringify({ peerId }),
+    });
+    await this.refreshAll();
+    return res;
+  };
+
   refreshAll = async () => {
-    const [roots, leaves, servers, channels, contacts, dms, mutes, rawPacks, slotPrefs] = await Promise.all([
+    const [roots, leaves, servers, channels, contacts, dms, mutes, lanPeers, rawPacks, slotPrefs] = await Promise.all([
       apiJSON<RootView[]>("/api/roots").catch(() => []),
       apiJSON<LeafView[]>("/api/leaves").catch(() => []),
       apiJSON<ServerView[]>("/api/servers").catch(() => []),
@@ -345,6 +439,7 @@ class ChatStore {
       apiJSON<ContactView[]>("/api/contacts").catch(() => []),
       apiJSON<DMView[]>("/api/dm").catch(() => []),
       apiJSON<string[]>("/api/mutes").catch(() => []),
+      apiJSON<PairedPeerView[]>("/api/lan/peers").catch(() => []),
       apiJSON<Array<{ packId: string; enabled: boolean; priority: number; manifestJson: string }>>("/api/style-packs").catch(() => []),
       apiJSON<Record<string, string>>("/api/style-slots").catch(() => ({})),
     ]);
@@ -375,6 +470,7 @@ class ChatStore {
       contacts: contacts ?? [],
       dms: dms ?? [],
       mutedLeaves: mutes ?? [],
+      lanPeers: lanPeers ?? [],
       stylePacks,
       styleSlotPrefs: slotPrefs ?? {},
       resolvedStyle,
@@ -393,7 +489,9 @@ class ChatStore {
       return;
     }
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+    const tok = getStoredLeafToken();
+    const q = tok ? `?token=${encodeURIComponent(tok)}` : "";
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws${q}`);
     this.ws = ws;
 
     ws.onopen = () => {
@@ -935,9 +1033,13 @@ class ChatStore {
   };
 
   exportBackup = async (passphrase: string, rootPub: string) => {
+    const tok = getStoredLeafToken();
     const res = await fetch("/api/export/backup", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+      },
       body: JSON.stringify({ passphrase, rootPub }),
     });
     if (!res.ok) {
@@ -967,8 +1069,10 @@ class ChatStore {
   };
 
   exportChannelArchive = async (serverId: string, channelId: string, format: "json" | "md") => {
+    const tok = getStoredLeafToken();
     const res = await fetch(
       `/api/export/archive?serverId=${encodeURIComponent(serverId)}&channelId=${encodeURIComponent(channelId)}&format=${format}`,
+      { headers: tok ? { Authorization: `Bearer ${tok}` } : undefined },
     );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();

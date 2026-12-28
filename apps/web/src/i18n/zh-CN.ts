@@ -253,6 +253,25 @@ export const zhCN = {
   "toast.registered": "叶子身份已注册到当前服务器",
   "toast.contactSaved": "联系人名片已保存",
   "toast.styleSaved": "样式包配置已保存",
+
+  "auth.title": "登录叶子服务",
+  "auth.subtitle": "当前常驻叶子服务已启用多用户鉴权，请输入本地账号口令继续。",
+  "auth.username": "用户名",
+  "auth.password": "口令",
+  "auth.login": "登录",
+  "auth.logout": "退出登录",
+
+  "lan.title": "局域网多端同步",
+  "lan.startPair": "生成配对码",
+  "lan.pairCode": "配对码：{code}",
+  "lan.peerAddr": "对端地址（如 http://192.168.1.10:8080）",
+  "lan.codeInput": "6 位配对码",
+  "lan.nonceInput": "Nonce",
+  "lan.responderId": "对端实例 ID",
+  "lan.pairBtn": "完成配对",
+  "lan.syncBtn": "按根同步",
+  "lan.syncDone": "已同步：{roots} 根 / {messages} 条新消息",
+  "lan.noPeers": "暂无已配对的局域网设备",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

@@ -127,6 +127,7 @@ type Service struct {
 	vault   *Vault
 	bus     *EventBus
 	bridges *bridgeManager
+	lan     *lanManager
 	clock   func() time.Time
 
 	ctx    context.Context
@@ -228,6 +229,7 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 		vault:   vault,
 		bus:     NewEventBus(DefaultEventBuffer),
 		bridges: newBridgeManager(),
+		lan:     newLANManager(),
 		clock:   cfg.Clock,
 		ctx:     runCtx,
 		cancel:  cancel,

@@ -47,6 +47,10 @@ function ChatHost({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
     );
   }
 
+  if (snap.authEnabled && !snap.authenticated) {
+    return <LeafLoginView t={t} toast={snap.toast} />;
+  }
+
   if (snap.servers.length === 0) {
     return (
       <>
@@ -58,6 +62,50 @@ function ChatHost({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
   }
 
   return <ChatWorkspace snap={snap} t={t} onOpenWorkbench={onOpenWorkbench} />;
+}
+
+function LeafLoginView({ t, toast }: { t: ReturnType<typeof createTranslator>; toast: string | null }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const handleSubmit = async () => {
+    setBusy(true);
+    try {
+      await chatStore.login(username.trim(), password);
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="app-onboarding">
+      <div className="app-onboarding-card">
+        <div className="app-row">
+          <Logo size={36} />
+          <h1 className="app-modal-title">{t("auth.title")}</h1>
+        </div>
+        <p style={{ margin: 0, fontSize: 13, color: "var(--rsr-text-secondary)" }}>{t("auth.subtitle")}</p>
+        <input className="app-input" value={username} onChange={(e) => setUsername(e.target.value)} placeholder={t("auth.username")} />
+        <input
+          className="app-input"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder={t("auth.password")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && username.trim() && password) void handleSubmit();
+          }}
+        />
+        <button type="button" className="rsr-btn rsr-btn-accent" disabled={!username.trim() || !password || busy} onClick={() => void handleSubmit()}>
+          {t("auth.login")}
+        </button>
+      </div>
+      {toast && <div className="app-toast">{toast}</div>}
+    </div>
+  );
 }
 
 function WorkbenchHost({ onOpenPoc }: { onOpenPoc: () => void }) {
