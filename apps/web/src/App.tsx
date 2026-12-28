@@ -1,7 +1,11 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
+import { ChatWorkspace } from "./app/ChatWorkspace";
+import { Modals } from "./app/Modals";
+import { OnboardingView } from "./app/OnboardingView";
 import { leafClient, type WsStatus } from "./client/leafClient";
 import { Logo } from "./components/Logo";
 import { createTranslator } from "./i18n";
+import { chatStore } from "./store/chatStore";
 import { Workbench } from "./workbench/Workbench";
 
 function wsBadgeClass(status: WsStatus): string {
@@ -10,26 +14,69 @@ function wsBadgeClass(status: WsStatus): string {
   return "rsr-badge rsr-badge-warn";
 }
 
-function initialView(): "workbench" | "poc" {
-  return window.location.pathname === "/__poc" ? "poc" : "workbench";
+function initialView(): "chat" | "workbench" | "poc" {
+  if (window.location.pathname === "/__workbench") return "workbench";
+  if (window.location.pathname === "/__poc") return "poc";
+  return "chat";
 }
 
 export function App() {
-  const snap = useSyncExternalStore(leafClient.subscribe, leafClient.getSnapshot);
-  const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
-  const [view, setView] = useState<"workbench" | "poc">(initialView);
+  const [view, setView] = useState<"chat" | "workbench" | "poc">(initialView);
 
   if (view === "workbench") {
+    return <WorkbenchHost onOpenPoc={() => setView("poc")} />;
+  }
+  if (view === "poc") {
+    return <PocHost onBack={() => setView("workbench")} />;
+  }
+  return <ChatHost onOpenWorkbench={() => setView("workbench")} />;
+}
+
+function ChatHost({ onOpenWorkbench }: { onOpenWorkbench: () => void }) {
+  const snap = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot);
+  const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
+
+  if (!snap.initialized) {
     return (
-      <Workbench
-        theme={snap.theme}
-        t={t}
-        onToggleTheme={leafClient.toggleTheme}
-        onToggleLocale={leafClient.toggleLocale}
-        onOpenPoc={() => setView("poc")}
-      />
+      <div className="app-onboarding">
+        <div className="app-empty">
+          <Logo size={42} />
+          <span>{t("common.loading")}</span>
+        </div>
+      </div>
     );
   }
+
+  if (snap.servers.length === 0) {
+    return (
+      <>
+        <OnboardingView snap={snap} t={t} />
+        <Modals snap={snap} t={t} />
+        {snap.toast && <div className="app-toast">{snap.toast}</div>}
+      </>
+    );
+  }
+
+  return <ChatWorkspace snap={snap} t={t} onOpenWorkbench={onOpenWorkbench} />;
+}
+
+function WorkbenchHost({ onOpenPoc }: { onOpenPoc: () => void }) {
+  const snap = useSyncExternalStore(leafClient.subscribe, leafClient.getSnapshot);
+  const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
+  return (
+    <Workbench
+      theme={snap.theme}
+      t={t}
+      onToggleTheme={leafClient.toggleTheme}
+      onToggleLocale={leafClient.toggleLocale}
+      onOpenPoc={onOpenPoc}
+    />
+  );
+}
+
+function PocHost({ onBack }: { onBack: () => void }) {
+  const snap = useSyncExternalStore(leafClient.subscribe, leafClient.getSnapshot);
+  const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
 
   return (
     <div className="wb-shell">
@@ -46,7 +93,7 @@ export function App() {
           <button type="button" className="rsr-btn" onClick={leafClient.toggleTheme}>
             {snap.theme === "light" ? t("wb.theme.toDark") : t("wb.theme.toLight")}
           </button>
-          <button type="button" className="rsr-btn rsr-btn-accent" onClick={() => setView("workbench")}>
+          <button type="button" className="rsr-btn rsr-btn-accent" onClick={onBack}>
             {t("wb.backToWorkbench")}
           </button>
         </div>

@@ -1,0 +1,168 @@
+import type { Translator } from "../i18n";
+import { chatStore, type ChannelView, type ChatSnapshot, type MemberView, type ServerView } from "../store/chatStore";
+
+interface InspectorProps {
+  snap: ChatSnapshot;
+  server: ServerView | undefined;
+  channel: ChannelView | undefined;
+  members: MemberView[];
+  t: Translator;
+}
+
+export function InspectorDrawer({ snap, server, channel, members, t }: InspectorProps) {
+  if (!snap.inspectorOpen || !channel) return null;
+
+  const isDM = channel.kind === "dm";
+  const pol = server?.policy;
+  const retentionHours = pol && pol.ret_sec > 0 ? Math.round(pol.ret_sec / 3600) : 0;
+  const dmE2EEActive = isDM && (pol?.dm_e2ee ?? true);
+  const myRole = members.find((m) => m.leafPub === channel.leafPub)?.role ?? "member";
+  const isOwner = myRole === "owner";
+  const canBan = isOwner || myRole === "admin";
+
+  const labelForLeaf = (pub: string) => {
+    const local = snap.leaves.find((l) => l.leafPub === pub);
+    if (local) return local.displayName;
+    const contact = snap.contacts.find((c) => c.leafPub === pub);
+    if (contact?.displayName) return contact.displayName;
+    return pub.slice(0, 12);
+  };
+
+  return (
+    <aside className="app-inspector">
+      <div className="app-inspector-head">
+        <strong style={{ fontSize: 14 }}>{t("inspector.title")}</strong>
+        <button type="button" className="rsr-btn app-btn-sm" onClick={() => chatStore.setInspectorOpen(false)}>
+          {t("common.close")}
+        </button>
+      </div>
+
+      <div className="app-inspector-body">
+        <section className="app-inspector-section">
+          <div className="app-inspector-label">{t("inspector.protection")}</div>
+          <div className="app-inspector-val">
+            {isDM ? (
+              dmE2EEActive ? (
+                <span className="rsr-badge rsr-badge-ok">{t("inspector.e2eeActive")}</span>
+              ) : (
+                <span className="rsr-badge rsr-badge-warn">{t("inspector.e2eeDisabled")}</span>
+              )
+            ) : (
+              <span className="rsr-badge rsr-badge-warn">{t("inspector.plainGroup")}</span>
+            )}
+          </div>
+
+          <div className="app-inspector-label" style={{ marginTop: 4 }}>{t("inspector.visibility")}</div>
+          <div className="app-inspector-val" style={{ color: "var(--rsr-text-secondary)", fontSize: 12.5 }}>
+            {dmE2EEActive ? t("inspector.visE2ee") : t("inspector.visPlain")}
+          </div>
+        </section>
+
+        <section className="app-inspector-section">
+          <div className="app-inspector-label">{t("inspector.serverPin")}</div>
+          <div className="app-inspector-val rsr-mono">{server?.serverPub.slice(0, 28) ?? "—"}</div>
+
+          <div className="app-inspector-label" style={{ marginTop: 4 }}>{t("inspector.retention")}</div>
+          <div className="app-inspector-val">
+            {retentionHours > 0 ? t("inspector.retentionDays", { hours: String(retentionHours) }) : t("inspector.retentionUnknown")}
+          </div>
+
+          <div className="app-inspector-label" style={{ marginTop: 4 }}>{t("inspector.botPolicy")}</div>
+          <div className="app-inspector-val">
+            {pol?.bot_decl ? t("inspector.botRequired") : t("inspector.botOptional")}
+          </div>
+
+          <div className="app-inspector-label" style={{ marginTop: 4 }}>{t("inspector.address")}</div>
+          <div className="app-inspector-val rsr-mono">#{channel.slug}@{channel.hostServer}</div>
+        </section>
+
+        {!isDM && (
+          <section className="app-inspector-section">
+            <div className="app-inspector-label">{t("inspector.members", { count: String(members.length) })}</div>
+            {members.map((m) => {
+              const muted = snap.mutedLeaves.includes(m.leafPub);
+              const isSelf = m.leafPub === channel.leafPub;
+              return (
+                <div key={m.leafPub} className="app-member-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {labelForLeaf(m.leafPub)}
+                    </div>
+                    <div className="rsr-mono" style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>
+                      {m.role} · {m.leafPub.slice(0, 8)}
+                    </div>
+                  </div>
+                  {!isSelf && (
+                    <div className="app-row" style={{ gap: 4 }}>
+                      <button
+                        type="button"
+                        className="rsr-btn app-btn-sm"
+                        onClick={() => void chatStore.setMuteLeaf(m.leafPub, !muted)}
+                      >
+                        {muted ? t("inspector.unmuteLeaf") : t("inspector.muteLeaf")}
+                      </button>
+                      {isOwner && m.role !== "owner" && (
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm"
+                          onClick={() => void chatStore.setRole(m.leafPub, m.role === "admin" ? "member" : "admin")}
+                        >
+                          {m.role === "admin" ? t("inspector.setMember") : t("inspector.setAdmin")}
+                        </button>
+                      )}
+                      {canBan && m.role !== "owner" && (
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm app-btn-danger"
+                          onClick={() => void chatStore.banLeaf(m.leafPub)}
+                        >
+                          {t("inspector.ban")}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        <section className="app-inspector-section">
+          <div className="app-row">
+            <button
+              type="button"
+              className="rsr-btn app-btn-sm"
+              onClick={() => void chatStore.exportChannelArchive(channel.serverId, channel.channelId, "json").catch(chatStore.showError)}
+            >
+              {t("inspector.exportJSON")}
+            </button>
+            <button
+              type="button"
+              className="rsr-btn app-btn-sm"
+              onClick={() => void chatStore.exportChannelArchive(channel.serverId, channel.channelId, "md").catch(chatStore.showError)}
+            >
+              {t("inspector.exportMD")}
+            </button>
+          </div>
+          {isDM ? (
+            <button
+              type="button"
+              className="rsr-btn app-btn-sm app-btn-danger"
+              onClick={() => void chatStore.destroyDM(channel.serverId, channel.channelId, channel.leafPub).catch(chatStore.showError)}
+            >
+              {t("inspector.destroyDM")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="rsr-btn app-btn-sm app-btn-danger"
+              onClick={() => void chatStore.leaveChannel(channel.serverId, channel.channelId, channel.leafPub).catch(chatStore.showError)}
+            >
+              {t("inspector.leaveChannel")}
+            </button>
+          )}
+        </section>
+      </div>
+    </aside>
+  );
+}
