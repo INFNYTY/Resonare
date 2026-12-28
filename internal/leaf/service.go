@@ -210,6 +210,10 @@ func (s *Service) CreateRoot(ctx context.Context, label string) (RootView, error
 	if err != nil {
 		return RootView{}, err
 	}
+	return s.ImportRoot(ctx, pub, priv, label)
+}
+
+func (s *Service) ImportRoot(ctx context.Context, pub ed25519.PublicKey, priv ed25519.PrivateKey, label string) (RootView, error) {
 	sealed, err := s.vault.Seal(priv, []byte(VaultRootAAD))
 	if err != nil {
 		return RootView{}, err
@@ -229,6 +233,10 @@ func (s *Service) CreateRoot(ctx context.Context, label string) (RootView, error
 		Label:     label,
 		CreatedMs: nowMs,
 	}, nil
+}
+
+func (s *Service) ExportRootPriv(ctx context.Context, rootPub []byte) (ed25519.PrivateKey, error) {
+	return s.loadRootPriv(ctx, rootPub)
 }
 
 func (s *Service) ListRoots(ctx context.Context) ([]RootView, error) {
