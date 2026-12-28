@@ -46,7 +46,7 @@ mygo-build-android: sync-mygo-web
 	cd apps/mygo-app && go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.17 build -platform android
 
 android-install-win:
-	"$(WIN_ADB)" install -r apps/mygo-app/build/android/Resonare.apk
+	"$(WIN_ADB)" install -r "$(shell wslpath -w "$(CURDIR)/apps/mygo-app/dist/android/resonare-1.0.0.apk")"
 
 mygo-doctor:
 	cd apps/mygo-app && go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.17 doctor

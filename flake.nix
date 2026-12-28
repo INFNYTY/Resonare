@@ -72,9 +72,10 @@
           let
             androidComposition = pkgs.androidenv.composeAndroidPackages {
               platformVersions = [ "36" ];
-              buildToolsVersions = [ "36.0.0" ];
+              buildToolsVersions = [ "35.0.0" "36.0.0" ];
+              platformToolsVersion = "latest";
               includeNDK = true;
-              includePlatformTools = true;
+              includeCmake = false;
             };
             androidSdk = androidComposition.androidsdk;
             ndkDir = "${androidSdk}/libexec/android-sdk/ndk";

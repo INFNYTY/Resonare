@@ -4,9 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
-
-	_ "modernc.org/sqlite"
 )
 
 type RootRow struct {
@@ -86,15 +83,7 @@ type localStore struct {
 }
 
 func openLocalStore(ctx context.Context, dsn string) (*localStore, error) {
-	fullDSN := dsn
-	if !strings.Contains(fullDSN, "_pragma=") {
-		sep := "?"
-		if strings.Contains(fullDSN, "?") {
-			sep = "&"
-		}
-		fullDSN = fullDSN + sep + DefaultSQLitePragmas
-	}
-	db, err := sql.Open("sqlite", fullDSN)
+	db, err := sql.Open(sqliteDriverName, formatSQLiteDSN(dsn))
 	if err != nil {
 		return nil, err
 	}

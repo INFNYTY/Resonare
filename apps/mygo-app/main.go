@@ -24,13 +24,19 @@ func main() {
 		log.Fatalf("load webdist: %v", err)
 	}
 
-	url, cleanup, err := startAppRuntime(context.Background(), *remoteURL, *dataDir, webFS)
-	if err != nil {
-		log.Fatalf("start resonare runtime: %v", err)
-	}
-	defer cleanup()
+	var cleanup func()
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
 
 	mygo.App.WhenReady(func() {
+		url, stop, err := startAppRuntime(context.Background(), *remoteURL, *dataDir, webFS)
+		if err != nil {
+			log.Fatalf("start resonare runtime: %v", err)
+		}
+		cleanup = stop
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Resonare",
 			URL:       url,
