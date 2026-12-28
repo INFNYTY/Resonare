@@ -1,0 +1,178 @@
+package protocol
+
+import "github.com/fxamacker/cbor/v2"
+
+type WireFrame struct {
+	Kind     string       `cbor:"k"`
+	Request  *RPCRequest  `cbor:"req,omitempty"`
+	Response *RPCResponse `cbor:"res,omitempty"`
+	Event    *ServerEvent `cbor:"evt,omitempty"`
+	Delta    *DeltaFrame  `cbor:"dlt,omitempty"`
+}
+
+type RPCRequest struct {
+	ReqID  uint64          `cbor:"id"`
+	Method string          `cbor:"m"`
+	Params cbor.RawMessage `cbor:"p,omitempty"`
+}
+
+type RPCResponse struct {
+	ReqID  uint64          `cbor:"id"`
+	OK     bool            `cbor:"ok"`
+	Result cbor.RawMessage `cbor:"r,omitempty"`
+	Error  *RPCError       `cbor:"e,omitempty"`
+}
+
+type RPCError struct {
+	Code    string `cbor:"c"`
+	Message string `cbor:"msg"`
+}
+
+type ServerEvent struct {
+	Event string          `cbor:"ev"`
+	Data  cbor.RawMessage `cbor:"d,omitempty"`
+}
+
+type DeltaFrame struct {
+	ChannelID    [16]byte      `cbor:"ch"`
+	ChannelSeq   uint64        `cbor:"seq"`
+	ServerTimeMs int64         `cbor:"ts"`
+	TargetLeaf   []byte        `cbor:"to,omitempty"`
+	Object       *SignedObject `cbor:"obj"`
+}
+
+type HelloParams struct {
+	ProtocolVersion uint16 `cbor:"v"`
+}
+
+type HelloResult struct {
+	ProtocolVersion uint16        `cbor:"v"`
+	ServerPub       []byte        `cbor:"sp"`
+	Challenge       *SignedObject `cbor:"ch"`
+	Policy          *SignedObject `cbor:"pol"`
+}
+
+type AuthChallengePayload struct {
+	Nonce       []byte `cbor:"n"`
+	IssuedAtMs  int64  `cbor:"iat"`
+	ExpiresAtMs int64  `cbor:"exp"`
+}
+
+type AuthResponsePayload struct {
+	Nonce      []byte `cbor:"n"`
+	RootPub    []byte `cbor:"rp"`
+	ServerPub  []byte `cbor:"sp"`
+	IsBot      bool   `cbor:"bot,omitempty"`
+	AnsweredMs int64  `cbor:"ts"`
+}
+
+type AuthParams struct {
+	Response *SignedObject `cbor:"resp"`
+}
+
+type AuthResult struct {
+	Registered bool   `cbor:"reg"`
+	RootPub    []byte `cbor:"rp"`
+}
+
+type ServerPolicyPayload struct {
+	Version               uint64 `cbor:"v"`
+	AllowDME2EE           bool   `cbor:"dm_e2ee"`
+	RequireBotDeclaration bool   `cbor:"bot_decl"`
+	AllowPublicCreate     bool   `cbor:"pub_create"`
+	BufferRetentionSec    int64  `cbor:"ret_sec"`
+	UpdatedAtMs           int64  `cbor:"ts"`
+}
+
+type InviteRedeemParams struct {
+	Token []byte `cbor:"t"`
+}
+
+type LeafIdentityPayload struct {
+	FormatVersion uint16 `cbor:"v"`
+	RootPub       []byte `cbor:"rp"`
+	LeafPub       []byte `cbor:"lp"`
+	AgreementPub  []byte `cbor:"ap"`
+	ServerPub     []byte `cbor:"sp"`
+	CreatedAtMs   int64  `cbor:"ts"`
+}
+
+type LeafRegisterParams struct {
+	Identity *SignedObject `cbor:"id"`
+}
+
+type ProfilePayload struct {
+	Revision    uint64 `cbor:"rev"`
+	DisplayName string `cbor:"name"`
+	UpdatedAtMs int64  `cbor:"ts"`
+}
+
+type ProfileUpdateParams struct {
+	Profile *SignedObject `cbor:"prof"`
+}
+
+type ChannelInfo struct {
+	ChannelID  [16]byte `cbor:"ch"`
+	HostServer string   `cbor:"host"`
+	Slug       string   `cbor:"slug"`
+	Kind       string   `cbor:"kind"`
+	Title      string   `cbor:"title"`
+	JoinToken  string   `cbor:"tok,omitempty"`
+	NextSeq    uint64   `cbor:"seq"`
+}
+
+type ChannelCreateParams struct {
+	Slug       string `cbor:"slug"`
+	Kind       string `cbor:"kind"`
+	Title      string `cbor:"title"`
+	CreatorLeaf []byte `cbor:"leaf"`
+}
+
+type ChannelResolveParams struct {
+	Address string `cbor:"addr"`
+}
+
+type ChannelJoinParams struct {
+	ChannelID [16]byte `cbor:"ch"`
+	LeafPub   []byte   `cbor:"leaf"`
+	Token     string   `cbor:"tok,omitempty"`
+}
+
+type ChannelLeaveParams struct {
+	ChannelID [16]byte `cbor:"ch"`
+	LeafPub   []byte   `cbor:"leaf"`
+}
+
+type ChannelMessagePayload struct {
+	MessageID [16]byte `cbor:"mid"`
+	ChannelID [16]byte `cbor:"ch"`
+	Text      string   `cbor:"txt"`
+	ReplyTo   []byte   `cbor:"re,omitempty"`
+	Mentions  [][]byte `cbor:"men,omitempty"`
+	SentAtMs  int64    `cbor:"ts"`
+}
+
+type MessageSendParams struct {
+	ChannelID  [16]byte      `cbor:"ch"`
+	TargetLeaf []byte        `cbor:"to,omitempty"`
+	Object     *SignedObject `cbor:"obj"`
+}
+
+type SyncRequestParams struct {
+	ChannelID [16]byte `cbor:"ch"`
+	SinceSeq  uint64   `cbor:"since"`
+}
+
+type MemberSummary struct {
+	LeafPub  []byte        `cbor:"leaf"`
+	Role     string        `cbor:"role"`
+	Identity *CosignedObject `cbor:"id,omitempty"`
+	Profile  *SignedObject `cbor:"prof,omitempty"`
+}
+
+type SyncSnapshotResult struct {
+	ChannelID [16]byte        `cbor:"ch"`
+	AtSeq     uint64          `cbor:"at_seq"`
+	Members   []MemberSummary `cbor:"members"`
+	Deltas    []DeltaFrame    `cbor:"deltas"`
+}
