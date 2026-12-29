@@ -1,5 +1,7 @@
 # Resonare Station Server (Leaf) API Specification (v2.1)
 
+**English** | [简体中文](./README.zh-CN.md)
+
 License: **MIT-No Claude (MITNC)** — strictly isolated from the AGPL core.
 
 External UIs, CLIs, Bot adapters, and AI Agent frameworks integrate with a running `resonare-leaf` daemon (**电台服务器 / Station Server**) exclusively over standard **HTTP + WebSocket JSON**.

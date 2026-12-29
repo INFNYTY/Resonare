@@ -1,5 +1,7 @@
 # WebSocket Events & Bot Adapter Bridge Spec
 
+**English** | [简体中文](./events.zh-CN.md)
+
 License: **MIT-No Claude (MITNC)**
 
 ## 1. WebSocket Event Stream (`/api/ws`)
