@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 390" width="920" height="390" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <defs>
+    <linearGradient id="idGradEn" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FA86C4" />
+      <stop offset="100%" stop-color="#87CEEB" />
+    </linearGradient>
+    <marker id="arrDarkEn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+    </marker>
+    <marker id="arrPink2En" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#EC4899" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="920" height="390" rx="18" fill="#F8FAFC" />
+  <rect x="0" y="0" width="920" height="6" rx="3" fill="url(#idGradEn)" />
+
+  <text x="32" y="42" font-size="18" font-weight="700" fill="#0F172A">Dual-Layer Identity &amp; Anti-Correlation Boundary</text>
+  <text x="32" y="64" font-size="12" fill="#475569">Licenses (Root) are visible only to you and the Relay; Callsigns (Leaf) are public and unlinkable by default</text>
+
+  <rect x="28" y="92" width="276" height="266" rx="14" fill="#FFFFFF" stroke="#F9A8D4" stroke-width="2" />
+  <rect x="44" y="108" width="142" height="22" rx="11" fill="#FDF2F8" />
+  <text x="58" y="123" font-size="11" font-weight="700" fill="#9D174D">Internal Trust (Private)</text>
+  <text x="44" y="156" font-size="15" font-weight="700" fill="#0F172A">License (Root Identity)</text>
+  <text x="44" y="176" font-size="11.5" fill="#475569">Trust anchor, similar to a Root CA</text>
+
+  <rect x="44" y="196" width="244" height="44" rx="10" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="58" y="216" font-size="12" font-weight="600" fill="#1E293B">Visibility</text>
+  <text x="58" y="232" font-size="11" fill="#64748B">Your Station Server + connected Relays</text>
+
+  <rect x="44" y="250" width="244" height="44" rx="10" fill="#FDF2F8" stroke="#FBCFE8" />
+  <text x="58" y="270" font-size="12" font-weight="600" fill="#9D174D">Shadow Freeze Ban</text>
+  <text x="58" y="286" font-size="11" fill="#64748B">Sibling callsigns freeze silently (no kick)</text>
+
+  <rect x="44" y="304" width="244" height="40" rx="10" fill="#F0F9FF" stroke="#BAE6FD" />
+  <text x="58" y="328" font-size="11.5" font-weight="600" fill="#0369A1">Opaque block: never reveals which Leaf</text>
+
+  <line x1="304" y1="224" x2="366" y2="224" stroke="#EC4899" stroke-width="2" marker-end="url(#arrPink2En)" />
+  <text x="335" y="212" font-size="10" font-weight="600" fill="#9D174D" text-anchor="middle">Issues</text>
+
+  <rect x="370" y="92" width="12" height="266" rx="6" fill="url(#idGradEn)" opacity="0.85" />
+  <text x="376" y="378" font-size="10.5" font-weight="700" fill="#475569" text-anchor="middle">Privacy Isolation Wall</text>
+
+  <line x1="382" y1="158" x2="438" y2="158" stroke="#475569" stroke-width="1.8" marker-end="url(#arrDarkEn)" />
+  <line x1="382" y1="226" x2="438" y2="226" stroke="#475569" stroke-width="1.8" marker-end="url(#arrDarkEn)" />
+  <line x1="382" y1="294" x2="438" y2="294" stroke="#475569" stroke-width="1.8" marker-end="url(#arrDarkEn)" />
+
+  <rect x="444" y="92" width="218" height="266" rx="14" fill="#FFFFFF" stroke="#87CEEB" stroke-width="2" />
+  <rect x="460" y="108" width="132" height="22" rx="11" fill="#F0F9FF" />
+  <text x="474" y="123" font-size="11" font-weight="700" fill="#0369A1">Public Social Layer</text>
+
+  <rect x="460" y="140" width="186" height="50" rx="10" fill="#F8FAFC" stroke="#7DD3FC" />
+  <text x="474" y="162" font-size="13" font-weight="700" fill="#0F172A">Callsign A · Aria</text>
+  <text x="474" y="179" font-size="11" fill="#64748B">Daily chat &amp; broadcast</text>
+
+  <rect x="460" y="202" width="186" height="50" rx="10" fill="#F8FAFC" stroke="#7DD3FC" />
+  <text x="474" y="224" font-size="13" font-weight="700" fill="#0F172A">Callsign B · Echo</text>
+  <text x="474" y="241" font-size="11" fill="#64748B">Tech talk · same channel</text>
+
+  <rect x="460" y="264" width="186" height="50" rx="10" fill="#F8FAFC" stroke="#7DD3FC" />
+  <text x="474" y="286" font-size="13" font-weight="700" fill="#0F172A">Callsign C · OpsBot</text>
+  <text x="474" y="303" font-size="11" fill="#64748B">Separate keys · optional bot flag</text>
+
+  <text x="460" y="338" font-size="11" fill="#64748B">To peers: three separate people</text>
+
+  <rect x="692" y="92" width="200" height="266" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="710" y="122" font-size="13" font-weight="700" fill="#0F172A">What peers can see</text>
+  <rect x="710" y="140" width="164" height="52" rx="10" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="722" y="162" font-size="11.5" font-weight="700" fill="#065F46">Visible</text>
+  <text x="722" y="179" font-size="11" fill="#065F46">Display name · key · sig</text>
+  <rect x="710" y="204" width="164" height="52" rx="10" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="722" y="226" font-size="11.5" font-weight="700" fill="#065F46">Controllable</text>
+  <text x="722" y="243" font-size="11" fill="#065F46">Mute whispers per callsign</text>
+  <rect x="710" y="268" width="164" height="72" rx="10" fill="#FEF2F2" stroke="#FCA5A5" />
+  <text x="722" y="290" font-size="11.5" font-weight="700" fill="#991B1B">Never exposed</text>
+  <text x="722" y="308" font-size="10.5" fill="#7F1D1D">· Parent License (Root)</text>
+  <text x="722" y="325" font-size="10.5" fill="#7F1D1D">· Sibling callsign links</text>
+
+  <line x1="662" y1="226" x2="689" y2="226" stroke="#475569" stroke-width="1.6" marker-end="url(#arrDarkEn)" />
+</svg>

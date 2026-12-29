@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 330" width="920" height="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <defs>
+    <linearGradient id="spGradEn" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FA86C4" />
+      <stop offset="100%" stop-color="#87CEEB" />
+    </linearGradient>
+    <marker id="arrGEn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="920" height="330" rx="18" fill="#F8FAFC" />
+  <rect x="0" y="0" width="920" height="6" rx="3" fill="url(#spGradEn)" />
+
+  <text x="32" y="42" font-size="18" font-weight="700" fill="#0F172A">Composable Style Packs: Singular Slots vs Additive Cards</text>
+  <text x="32" y="64" font-size="12" fill="#475569">No monolithic theme lock-in: one pack wins per singular slot, while custom card packs stack infinitely</text>
+
+  <rect x="28" y="92" width="380" height="206" rx="14" fill="#FFFFFF" stroke="#F9A8D4" stroke-width="2" />
+  <text x="48" y="122" font-size="14" font-weight="700" fill="#9D174D">Singular Boundary Slots</text>
+  <text x="48" y="142" font-size="11.5" fill="#64748B">Exactly 1 active pack per slot</text>
+
+  <rect x="48" y="160" width="340" height="36" rx="9" fill="#FDF2F8" stroke="#FBCFE8" />
+  <text x="64" y="183" font-size="12.5" font-weight="600" fill="#831843">colors</text>
+  <text x="152" y="183" font-size="11.5" fill="#475569">--rsr-bg-* / --rsr-brand-* (light &amp; dark)</text>
+
+  <rect x="48" y="206" width="340" height="36" rx="9" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="64" y="229" font-size="12.5" font-weight="600" fill="#1E293B">typography</text>
+  <text x="152" y="229" font-size="11.5" fill="#475569">--rsr-font-sans / --rsr-font-mono</text>
+
+  <rect x="48" y="252" width="340" height="36" rx="9" fill="#F0F9FF" stroke="#BAE6FD" />
+  <text x="64" y="275" font-size="12.5" font-weight="600" fill="#0369A1">layout</text>
+  <text x="152" y="275" font-size="11.5" fill="#475569">--rsr-radius-bubble / --rsr-radius-card</text>
+
+  <rect x="444" y="92" width="248" height="206" rx="14" fill="#FFFFFF" stroke="#87CEEB" stroke-width="2" />
+  <text x="464" y="122" font-size="14" font-weight="700" fill="#0369A1">Additive Card Layer</text>
+  <text x="464" y="142" font-size="11.5" fill="#64748B">Multiple packs enabled in parallel</text>
+
+  <rect x="464" y="160" width="208" height="36" rx="9" fill="#F0F9FF" stroke="#7DD3FC" />
+  <text x="478" y="183" font-size="11.5" font-weight="600" fill="#075985">preset.ops.cards → deploy_status</text>
+
+  <rect x="464" y="206" width="208" height="36" rx="9" fill="#F0F9FF" stroke="#7DD3FC" />
+  <text x="478" y="229" font-size="11.5" font-weight="600" fill="#075985">github.cards → pr_review</text>
+
+  <rect x="464" y="252" width="208" height="36" rx="9" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="478" y="275" font-size="11.5" font-weight="600" fill="#065F46">No scripts · Allowlisted · Zero XSS</text>
+
+  <line x1="692" y1="196" x2="722" y2="196" stroke="#475569" stroke-width="1.8" marker-end="url(#arrGEn)" />
+
+  <rect x="728" y="92" width="164" height="206" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="810" y="128" font-size="13" font-weight="700" fill="#0F172A" text-anchor="middle">Client Surface</text>
+  <rect x="748" y="148" width="124" height="58" rx="12" fill="url(#spGradEn)" opacity="0.25" stroke="#FA86C4" />
+  <text x="810" y="174" font-size="11.5" font-weight="700" fill="#0F172A" text-anchor="middle">Official Accent</text>
+  <text x="810" y="192" font-size="10.5" fill="#475569" text-anchor="middle">#FA86C4 + #87CEEB</text>
+  <rect x="748" y="220" width="124" height="58" rx="12" fill="#F8FAFC" stroke="#7DD3FC" />
+  <text x="810" y="246" font-size="11.5" font-weight="700" fill="#0369A1" text-anchor="middle">Card Composer</text>
+  <text x="810" y="264" font-size="10.5" fill="#475569" text-anchor="middle">Auto form &amp; preview</text>
+</svg>
