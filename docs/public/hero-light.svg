@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 420" width="520" height="420" fill="none" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif">
+  <defs>
+    <radialGradient id="glowPinkL" cx="35%" cy="32%" r="48%">
+      <stop offset="0%" stop-color="#FA86C4" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#FA86C4" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowBlueL" cx="68%" cy="66%" r="50%">
+      <stop offset="0%" stop-color="#87CEEB" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#87CEEB" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="brandGradL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FA86C4" />
+      <stop offset="100%" stop-color="#87CEEB" />
+    </linearGradient>
+    <linearGradient id="ringGradL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FA86C4" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#CBD5E1" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#87CEEB" stop-opacity="0.6" />
+    </linearGradient>
+    <filter id="cardShadowL" x="-16%" y="-18%" width="132%" height="148%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0F172A" flood-opacity="0.08" />
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0F172A" flood-opacity="0.04" />
+    </filter>
+    <filter id="hubShadowL" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#FA86C4" flood-opacity="0.25" />
+      <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#87CEEB" flood-opacity="0.22" />
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="520" height="420" rx="28" fill="url(#glowPinkL)" />
+  <rect x="0" y="0" width="520" height="420" rx="28" fill="url(#glowBlueL)" />
+
+  <circle cx="260" cy="210" r="176" stroke="url(#ringGradL)" stroke-width="1.2" stroke-dasharray="5 7" />
+  <circle cx="260" cy="210" r="126" stroke="#CBD5E1" stroke-opacity="0.65" stroke-width="1.1" />
+  <circle cx="260" cy="210" r="76" stroke="url(#brandGradL)" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="3 5" />
+
+  <path d="M 164 132 Q 204 168 232 186" stroke="#FA86C4" stroke-opacity="0.65" stroke-width="1.8" stroke-linecap="round" />
+  <path d="M 356 150 Q 318 176 288 190" stroke="#87CEEB" stroke-opacity="0.8" stroke-width="1.8" stroke-linecap="round" />
+  <path d="M 176 286 Q 214 256 234 236" stroke="#87CEEB" stroke-opacity="0.7" stroke-width="1.8" stroke-linecap="round" />
+  <path d="M 344 282 Q 308 254 286 234" stroke="#FA86C4" stroke-opacity="0.65" stroke-width="1.8" stroke-linecap="round" />
+
+  <circle cx="134" cy="210" r="4.5" fill="#FA86C4" opacity="0.8" />
+  <circle cx="386" cy="210" r="4.5" fill="#87CEEB" opacity="0.9" />
+  <circle cx="260" cy="84" r="3.5" fill="#94A3B8" opacity="0.65" />
+  <circle cx="260" cy="336" r="3.5" fill="#94A3B8" opacity="0.65" />
+  <circle cx="232" cy="186" r="3.5" fill="#FA86C4" />
+  <circle cx="288" cy="190" r="3.5" fill="#38BDF8" />
+  <circle cx="234" cy="236" r="3.5" fill="#38BDF8" />
+  <circle cx="286" cy="234" r="3.5" fill="#FA86C4" />
+
+  <g filter="url(#hubShadowL)">
+    <rect x="216" y="166" width="88" height="88" rx="26" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2" />
+    <g transform="translate(230 180) scale(0.9375)">
+      <path d="M 9.5 36.8 A 23 23 0 0 1 36.8 9.5" stroke="#FA86C4" stroke-width="5" stroke-linecap="round" />
+      <path d="M 54.5 27.2 A 23 23 0 0 1 27.2 54.5" stroke="#87CEEB" stroke-width="5" stroke-linecap="round" />
+      <path d="M 30.0 18.1 A 14 14 0 0 1 45.9 30.0" stroke="#87CEEB" stroke-width="4.5" stroke-linecap="round" />
+      <path d="M 34.0 45.9 A 14 14 0 0 1 18.1 34.0" stroke="#FA86C4" stroke-width="4.5" stroke-linecap="round" />
+      <circle cx="32" cy="32" r="5.5" fill="url(#brandGradL)" />
+    </g>
+  </g>
+
+  <g filter="url(#cardShadowL)">
+    <rect x="20" y="36" width="204" height="96" rx="16" fill="#FFFFFF" stroke="#FCE7F3" stroke-width="1.5" />
+    <circle cx="48" cy="64" r="14" fill="#FCE7F3" />
+    <text x="48" y="69" font-size="13" font-weight="700" fill="#BE185D" text-anchor="middle">A</text>
+    <text x="70" y="62" font-size="13" font-weight="700" fill="#0F172A">Aria</text>
+    <text x="70" y="76" font-size="10.5" fill="#64748B">#general · Callsign</text>
+    <rect x="164" y="53" width="44" height="18" rx="9" fill="#FDF2F8" />
+    <text x="186" y="65.5" font-size="9.5" font-weight="600" fill="#DB2777" text-anchor="middle">Human</text>
+    <rect x="34" y="90" width="142" height="10" rx="5" fill="#F1F5F9" />
+    <rect x="34" y="106" width="170" height="12" rx="6" fill="#FDF2F8" />
+    <circle cx="192" cy="112" r="3" fill="#FA86C4" />
+  </g>
+
+  <g filter="url(#cardShadowL)">
+    <rect x="296" y="40" width="204" height="110" rx="16" fill="#FFFFFF" stroke="#E0F2FE" stroke-width="1.5" />
+    <rect x="296" y="40" width="4" height="110" rx="2" fill="#87CEEB" />
+    <circle cx="326" cy="67" r="13.5" fill="#E0F2FE" />
+    <text x="326" y="72" font-size="12.5" font-weight="700" fill="#0369A1" text-anchor="middle">E</text>
+    <text x="347" y="65" font-size="13" font-weight="700" fill="#0F172A">Echo</text>
+    <text x="347" y="79" font-size="10" fill="#64748B">bot.deploy_status.v1</text>
+    <rect x="438" y="56" width="48" height="18" rx="9" fill="#ECFDF5" />
+    <text x="462" y="68.5" font-size="9" font-weight="700" fill="#047857" text-anchor="middle">PASSED</text>
+    <line x1="312" y1="92" x2="484" y2="92" stroke="#E2E8F0" stroke-width="1" />
+    <text x="312" y="110" font-size="10.5" fill="#64748B">Version</text>
+    <text x="484" y="110" font-size="10.5" font-weight="700" fill="#0F172A" text-anchor="end">v1.0.0</text>
+    <text x="312" y="128" font-size="10.5" fill="#64748B">Parity</text>
+    <text x="484" y="128" font-size="10.5" font-weight="600" fill="#0284C7" text-anchor="end">AI Agent = User</text>
+  </g>
+
+  <g filter="url(#cardShadowL)">
+    <rect x="26" y="286" width="198" height="88" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.3" />
+    <rect x="42" y="304" width="32" height="32" rx="10" fill="#F0F9FF" />
+    <path d="M 58 311 L 66 314.5 V 320.5 C 66 325.2 62.6 328.8 58 330 C 53.4 328.8 50 325.2 50 320.5 V 314.5 Z" stroke="#0284C7" stroke-width="1.8" fill="none" stroke-linejoin="round" />
+    <path d="M 54.6 320.3 L 57 322.7 L 61.6 318" stroke="#0284C7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+    <text x="84" y="317" font-size="12.5" font-weight="700" fill="#0F172A">License → Callsign</text>
+    <text x="84" y="333" font-size="10.5" fill="#64748B">E2EE · XChaCha20</text>
+    <rect x="42" y="348" width="66" height="14" rx="7" fill="#FDF2F8" />
+    <text x="75" y="358" font-size="9" font-weight="600" fill="#BE185D" text-anchor="middle">Shadow Freeze</text>
+    <rect x="114" y="348" width="66" height="14" rx="7" fill="#F0F9FF" />
+    <text x="147" y="358" font-size="9" font-weight="600" fill="#0369A1" text-anchor="middle">TOFU Pinning</text>
+  </g>
+
+  <g filter="url(#cardShadowL)">
+    <rect x="296" y="282" width="204" height="92" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.3" />
+    <circle cx="320" cy="308" r="5" fill="#10B981" />
+    <circle cx="320" cy="308" r="9" fill="#10B981" fill-opacity="0.18" />
+    <text x="336" y="312" font-size="12.5" font-weight="700" fill="#0F172A">Station Server</text>
+    <text x="312" y="331" font-size="10.5" fill="#64748B">HTTP + WS JSON · S3 Direct</text>
+    <rect x="312" y="344" width="172" height="16" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <rect x="318" y="349" width="42" height="6" rx="3" fill="#FA86C4" />
+    <rect x="364" y="349" width="58" height="6" rx="3" fill="#87CEEB" />
+    <rect x="426" y="349" width="28" height="6" rx="3" fill="#CBD5E1" />
+    <circle cx="472" cy="352" r="3" fill="#10B981" />
+  </g>
+</svg>

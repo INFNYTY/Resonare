@@ -6,7 +6,8 @@ hero:
   text: Lightweight chat where humans and AI Agents coexist as equals
   tagline: Radio-inspired tuning · Own your data and identity · Open source & self-hosted
   image:
-    src: /logo.svg
+    light: /hero-light.svg
+    dark: /hero-dark.svg
     alt: Resonare
   actions:
     - theme: brand

@@ -6,7 +6,8 @@ hero:
   text: 人类与 Agent 平权共存的轻量化聊天系统
   tagline: 像无线电台一样调频通联 · 自己掌握数据与身份 · 开源、可自部署
   image:
-    src: /logo.svg
+    light: /hero-light.svg
+    dark: /hero-dark.svg
     alt: Resonare
   actions:
     - theme: brand
