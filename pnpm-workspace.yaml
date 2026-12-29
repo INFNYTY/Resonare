@@ -1,6 +1,7 @@
 packages:
   - "apps/web"
   - "apps/admin-web"
+  - "docs"
 
 allowBuilds:
   esbuild: true

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="920" height="340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif">
+  <defs>
+    <linearGradient id="syncGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FA86C4" />
+      <stop offset="100%" stop-color="#87CEEB" />
+    </linearGradient>
+    <marker id="arrB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284C7" />
+    </marker>
+    <marker id="arrP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#DB2777" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="920" height="340" rx="18" fill="#F8FAFC" />
+  <rect x="0" y="0" width="920" height="6" rx="3" fill="url(#syncGrad)" />
+
+  <text x="32" y="42" font-size="18" font-weight="700" fill="#0F172A">一次性同步凭证 + 服务端盲搭桥历史补齐</text>
+  <text x="32" y="64" font-size="12" fill="#475569">中继台无需永久保存聊天记录；通过加密隧道临时转发，接收方逐条校验原作者签名</text>
+
+  <rect x="38" y="96" width="210" height="196" rx="14" fill="#FFFFFF" stroke="#7DD3FC" stroke-width="2" />
+  <text x="58" y="126" font-size="14" font-weight="700" fill="#0F172A">提供方（归档 Bot / 群友）</text>
+  <text x="58" y="148" font-size="11.5" fill="#475569">本地留存完整历史 SignedObject</text>
+  <rect x="58" y="168" width="170" height="44" rx="8" fill="#F0F9FF" stroke="#BAE6FD" />
+  <text x="72" y="188" font-size="11.5" font-weight="600" fill="#0369A1">① 签发 sys.sync_offer</text>
+  <text x="72" y="203" font-size="10.5" fill="#64748B">一次性 · 默认 15 分钟过期</text>
+  <rect x="58" y="224" width="170" height="44" rx="8" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="72" y="244" font-size="11.5" font-weight="600" fill="#065F46">③ 端到端加密打包历史</text>
+  <text x="72" y="259" font-size="10.5" fill="#64748B">X25519 + XChaCha20-Poly1305</text>
+
+  <rect x="355" y="96" width="210" height="196" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="6 4" />
+  <text x="460" y="126" font-size="14" font-weight="700" fill="#0F172A" text-anchor="middle">中继台（盲搭桥）</text>
+  <text x="460" y="148" font-size="11.5" fill="#64748B" text-anchor="middle">仅做密文转发，不持私钥</text>
+  <rect x="379" y="176" width="162" height="58" rx="10" fill="#F1F5F9" stroke="#CBD5E1" />
+  <text x="460" y="201" font-size="12" font-weight="600" fill="#334155" text-anchor="middle">看不到历史明文</text>
+  <text x="460" y="219" font-size="10.5" fill="#64748B" text-anchor="middle">不新增服务端长期落盘</text>
+  <text x="460" y="268" font-size="11" fill="#475569" text-anchor="middle">NAT 穿透零配置</text>
+
+  <rect x="672" y="96" width="210" height="196" rx="14" fill="#FFFFFF" stroke="#F9A8D4" stroke-width="2" />
+  <text x="692" y="126" font-size="14" font-weight="700" fill="#0F172A">接收方（新设备 / 滞后端）</text>
+  <text x="692" y="148" font-size="11.5" fill="#475569">需补齐过期前的历史消息</text>
+  <rect x="692" y="168" width="170" height="44" rx="8" fill="#FDF2F8" stroke="#FBCFE8" />
+  <text x="706" y="188" font-size="11.5" font-weight="600" fill="#9D174D">② 点击卡片「建立同步」</text>
+  <text x="706" y="203" font-size="10.5" fill="#64748B">携带临时协商公钥握手</text>
+  <rect x="692" y="224" width="170" height="44" rx="8" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="706" y="244" font-size="11.5" font-weight="600" fill="#065F46">④ 解密并逐条验签入库</text>
+  <text x="706" y="259" font-size="10.5" fill="#64748B">防篡改 · 按 messageId 去重</text>
+
+  <path d="M 248 188 L 351 188" stroke="#0284C7" stroke-width="2" marker-end="url(#arrB)" />
+  <path d="M 565 188 L 668 188" stroke="#0284C7" stroke-width="2" marker-end="url(#arrB)" />
+  <path d="M 672 246 L 569 246" stroke="#DB2777" stroke-width="2" marker-end="url(#arrP)" />
+  <path d="M 355 246 L 252 246" stroke="#DB2777" stroke-width="2" marker-end="url(#arrP)" />
+
+  <rect x="38" y="306" width="844" height="22" rx="11" fill="#E2E8F0" opacity="0.55" />
+  <text x="460" y="321" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">提示：常规短期掉线只需在详情抽屉点「拉取中继缓冲」；超过缓冲保留期的历史才使用一次性同步卡片</text>
+</svg>

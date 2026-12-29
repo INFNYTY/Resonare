@@ -1,0 +1,1672 @@
+openapi: 3.1.0
+info:
+  title: Resonare Station Server (Leaf) API
+  version: 2.1.0
+  description: |
+    Standard HTTP + WebSocket JSON API exposed by `resonare-leaf` (Station Server / 电台服务器).
+    External UIs, CLIs, Bot adapters, and AI Agent frameworks integrate exclusively through this API.
+    License: MIT-No Claude (MITNC).
+  license:
+    name: MIT-No Claude (MITNC)
+servers:
+  - url: http://127.0.0.1:8080
+    description: Default local Station Server endpoint
+tags:
+  - name: System
+    description: Health check and runtime mode metadata
+  - name: Auth
+    description: Multi-user local authentication and license-scoped permissions
+  - name: Identities
+    description: Licenses (Root identities) and Callsigns (Leaf identities)
+  - name: Servers
+    description: Relay server bindings, TOFU key pinning, and signed policies
+  - name: Channels
+    description: Open channels, private channels, personal broadcasts, and roles
+  - name: Messages & Cards
+    description: Text messages, whispers, declarative cards, and retractions
+  - name: History Sync
+    description: Relay buffer pull and blind-bridge E2E history sync offers
+  - name: Contacts & DM
+    description: QSL cards and E2EE direct message lifecycle
+  - name: Privacy & Presence
+    description: Per-callsign mutes, root-level opaque blocks, and presence
+  - name: Media & Stickers
+    description: Attachments, encrypted DM blobs, and content-addressed sticker cache
+  - name: Style Packs
+    description: Composable themes and declarative card templates
+  - name: LAN Sync
+    description: Privacy-safe LAN discovery, pairing, and root-anchored sync
+  - name: Backup & Archive
+    description: Encrypted RSONEXP2 backups and readable JSON/Markdown exports
+security:
+  - BearerAuth: []
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Required only when `GET /api/auth/status` returns `enabled: true`.
+        For WebSocket `/api/ws`, pass the token via `?token=<token>`.
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: { type: boolean, const: false }
+        error: { type: string }
+    OkResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean, const: true }
+    HealthResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        service: { type: string, example: resonare-leaf }
+        protocol: { type: integer, example: 2 }
+        embedded: { type: boolean }
+        timeMs: { type: integer, format: int64 }
+    LocalUserContext:
+      type: object
+      required: [username, role, allowedRoots]
+      properties:
+        username: { type: string }
+        role: { type: string, enum: [admin, user] }
+        allowedRoots:
+          type: array
+          items: { type: string }
+    LocalUserView:
+      type: object
+      required: [username, role, allowedRoots, createdMs]
+      properties:
+        username: { type: string }
+        role: { type: string, enum: [admin, user] }
+        allowedRoots:
+          type: array
+          items: { type: string }
+        createdMs: { type: integer, format: int64 }
+    LocalSessionView:
+      type: object
+      required: [token, expiresAtMs, user]
+      properties:
+        token: { type: string }
+        expiresAtMs: { type: integer, format: int64 }
+        user: { $ref: "#/components/schemas/LocalUserContext" }
+    AuthStatusResponse:
+      type: object
+      required: [enabled, authenticated, embedded]
+      properties:
+        enabled: { type: boolean }
+        authenticated: { type: boolean }
+        embedded: { type: boolean }
+        user:
+          anyOf:
+            - $ref: "#/components/schemas/LocalUserContext"
+            - type: "null"
+    RootView:
+      type: object
+      required: [rootPub, label, createdMs]
+      properties:
+        rootPub: { type: string }
+        label: { type: string }
+        createdMs: { type: integer, format: int64 }
+    LeafView:
+      type: object
+      required: [leafPub, rootPub, agreementPub, label, displayName, revision, createdMs]
+      properties:
+        leafPub: { type: string }
+        rootPub: { type: string }
+        agreementPub: { type: string }
+        label: { type: string }
+        displayName: { type: string }
+        revision: { type: integer, format: int64 }
+        createdMs: { type: integer, format: int64 }
+    ServerPolicy:
+      type: object
+      properties:
+        v: { type: integer, format: int64 }
+        dm_e2ee: { type: boolean }
+        bot_decl: { type: boolean }
+        pub_create: { type: boolean }
+        priv_create: { type: boolean }
+        ret_sec: { type: integer, format: int64 }
+        media_ret_sec: { type: integer, format: int64 }
+        max_leaves: { type: integer, format: int64 }
+        max_ch_root: { type: integer, format: int64 }
+        max_pers_leaf: { type: integer, format: int64 }
+        max_media_bytes: { type: integer, format: int64 }
+        ch_rate_hr: { type: integer, format: int64 }
+        ts: { type: integer, format: int64 }
+    ServerView:
+      type: object
+      required: [serverId, serverPub, hostServer, wsUrl, rootPub, connected]
+      properties:
+        serverId:
+          type: string
+          description: Unique binding ID (never contains `:`). Equals hex(serverPub) for the first license on a relay, or hex(serverPub).<rootPrefix> when multiple licenses bind the same relay.
+        serverPub: { type: string }
+        hostServer: { type: string }
+        wsUrl: { type: string }
+        rootPub: { type: string }
+        connected: { type: boolean }
+        policy: { $ref: "#/components/schemas/ServerPolicy" }
+    ChannelView:
+      type: object
+      required: [serverId, channelId, hostServer, slug, kind, title, leafPub, lastSeq]
+      properties:
+        serverId: { type: string }
+        channelId: { type: string }
+        hostServer: { type: string }
+        slug: { type: string }
+        kind: { type: string, enum: [public, private, personal, dm] }
+        title: { type: string }
+        leafPub: { type: string }
+        lastSeq: { type: integer, format: int64 }
+    MemberView:
+      type: object
+      required: [leafPub, role]
+      properties:
+        leafPub: { type: string }
+        role: { type: string, enum: [owner, admin, member] }
+        displayName: { type: string }
+    CardView:
+      type: object
+      required: [cardType, version, fallbackText]
+      properties:
+        cardType: { type: string, example: bot.deploy_status.v1 }
+        version: { type: integer }
+        data:
+          type: object
+          additionalProperties: true
+        fallbackText: { type: string }
+    StickerView:
+      type: object
+      required: [sha256, contentType]
+      properties:
+        sha256: { type: string }
+        objectId: { type: string }
+        contentType: { type: string }
+        width: { type: integer }
+        height: { type: integer }
+        alt: { type: string }
+        favorite: { type: boolean }
+        sizeBytes: { type: integer, format: int64 }
+        cached: { type: boolean }
+    MessageView:
+      type: object
+      required: [serverId, channelId, messageId, channelSeq, serverTimeMs, senderLeaf, kind, text]
+      properties:
+        serverId: { type: string }
+        channelId: { type: string }
+        messageId: { type: string }
+        channelSeq: { type: integer, format: int64 }
+        serverTimeMs: { type: integer, format: int64 }
+        senderLeaf: { type: string }
+        targetLeaf: { type: string }
+        kind: { type: string }
+        text: { type: string }
+        retracted: { type: boolean }
+        encrypted: { type: boolean }
+        replyTo: { type: string }
+        mentions:
+          type: array
+          items: { type: string }
+        attachmentIds:
+          type: array
+          items: { type: string }
+        sticker: { $ref: "#/components/schemas/StickerView" }
+        card: { $ref: "#/components/schemas/CardView" }
+    SyncOfferResult:
+      type: object
+      required: [offerId, offer]
+      properties:
+        offerId: { type: string }
+        offer: { type: string, description: Hex-encoded CBOR SignedObject }
+    SyncAcceptResult:
+      type: object
+      required: [inserted]
+      properties:
+        inserted: { type: integer }
+    ContactView:
+      type: object
+      required: [leafPub, serverPub, displayName, note]
+      properties:
+        leafPub: { type: string }
+        serverPub: { type: string }
+        displayName: { type: string }
+        note: { type: string }
+    DMView:
+      type: object
+      required: [serverId, channelId, peerLeaf, state, hasKey]
+      properties:
+        serverId: { type: string }
+        channelId: { type: string }
+        peerLeaf: { type: string }
+        peerName: { type: string }
+        peerAgreePub: { type: string }
+        state: { type: string, enum: [pending, active, rejected, expired, destroyed] }
+        hasKey: { type: boolean }
+    StylePackView:
+      type: object
+      required: [packId, enabled, priority, manifestJson, updatedMs]
+      properties:
+        packId: { type: string }
+        enabled: { type: boolean }
+        priority: { type: integer }
+        manifestJson: { type: string }
+        updatedMs: { type: integer, format: int64 }
+    BackupImportSummary:
+      type: object
+      properties:
+        roots: { type: integer }
+        leaves: { type: integer }
+        servers: { type: integer }
+        channels: { type: integer }
+        messages: { type: integer }
+        contacts: { type: integer }
+        stylePacks: { type: integer }
+        stickers: { type: integer }
+    DiscoveredLANPeer:
+      type: object
+      properties:
+        instanceId: { type: string }
+        addr: { type: string }
+        apiPort: { type: integer }
+        lastSeenMs: { type: integer, format: int64 }
+    LANPeerView:
+      type: object
+      properties:
+        peerId: { type: string }
+        peerPub: { type: string }
+        addr: { type: string }
+        label: { type: string }
+        autoSync: { type: boolean }
+        lastSyncMs: { type: integer, format: int64 }
+        createdMs: { type: integer, format: int64 }
+    LANPairingSession:
+      type: object
+      properties:
+        code: { type: string }
+        instanceId: { type: string }
+        nonce: { type: string }
+        expiresAtMs: { type: integer, format: int64 }
+paths:
+  /api/health:
+    get:
+      tags: [System]
+      summary: Health check and runtime mode
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResponse" }
+  /api/ws:
+    get:
+      tags: [System]
+      summary: WebSocket real-time event stream
+      description: |
+        Upgrade to WebSocket. When multi-user auth is enabled, pass `?token=<bearer_token>`.
+        Frames follow `{ "type": "<event>", "timeMs": <int64>, "data": <object> }`.
+        See `events.md` for all event types and license-scoped filtering rules.
+      parameters:
+        - name: token
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "101":
+          description: Switching Protocols
+  /api/auth/status:
+    get:
+      tags: [Auth]
+      summary: Query Station Server auth mode and current session
+      security: []
+      responses:
+        "200":
+          description: Auth status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthStatusResponse" }
+  /api/auth/setup:
+    post:
+      tags: [Auth]
+      summary: Initialize the first admin account (only when auth is disabled)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        "201":
+          description: Admin account created and signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalSessionView" }
+        "400":
+          description: Auth already enabled or invalid input
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in to a multi-user Station Server
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Session token issued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalSessionView" }
+        "401":
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Invalidate current session token
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/auth/password:
+    post:
+      tags: [Auth]
+      summary: Change current user password and rotate session tokens
+      description: Verifies `oldPassword`, invalidates previous tokens for the user, and returns a fresh `LocalSessionView` so the caller stays signed in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [oldPassword, newPassword]
+              properties:
+                oldPassword: { type: string }
+                newPassword: { type: string }
+      responses:
+        "200":
+          description: Password updated with fresh session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LocalSessionView" }
+        "401":
+          description: Incorrect old password or unauthenticated
+  /api/auth/users:
+    get:
+      tags: [Auth]
+      summary: List local accounts (admin only)
+      responses:
+        "200":
+          description: Account list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LocalUserView" }
+        "403":
+          description: Admin role required
+    post:
+      tags: [Auth]
+      summary: Create a local account (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                role: { type: string, enum: [admin, user], default: user }
+                allowedRoots:
+                  type: array
+                  items: { type: string }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+        "403":
+          description: Admin role required
+  /api/auth/users/{username}:
+    put:
+      tags: [Auth]
+      summary: Update account role and allowed licenses (admin only)
+      description: Demoting the last remaining admin returns `409 Conflict`.
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string, enum: [admin, user] }
+                allowedRoots:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+        "404":
+          description: User not found
+        "409":
+          description: Cannot demote the last admin
+    delete:
+      tags: [Auth]
+      summary: Delete a local account (admin only)
+      description: Deleting the last remaining admin returns `409 Conflict`.
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+        "404":
+          description: User not found
+        "409":
+          description: Cannot delete the last admin
+  /api/roots:
+    get:
+      tags: [Identities]
+      summary: List licenses accessible to the caller
+      responses:
+        "200":
+          description: License list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/RootView" }
+    post:
+      tags: [Identities]
+      summary: Create a new license (admin only when auth is enabled)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string }
+      responses:
+        "201":
+          description: Created license
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RootView" }
+        "403":
+          description: Admin role required
+  /api/leaves:
+    get:
+      tags: [Identities]
+      summary: List callsigns accessible to the caller
+      responses:
+        "200":
+          description: Callsign list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LeafView" }
+    post:
+      tags: [Identities]
+      summary: Create a callsign under an authorized license
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rootPub, displayName]
+              properties:
+                rootPub: { type: string }
+                label: { type: string }
+                displayName: { type: string }
+      responses:
+        "201":
+          description: Created callsign
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LeafView" }
+        "403":
+          description: License access denied
+  /api/leaves/register:
+    post:
+      tags: [Identities]
+      summary: Register a callsign on a bound relay server
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, leafPub]
+              properties:
+                serverId: { type: string }
+                leafPub: { type: string }
+      responses:
+        "200":
+          description: Server-cosigned credential metadata
+  /api/leaves/profile:
+    post:
+      tags: [Identities]
+      summary: Update a callsign's signed display profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, leafPub, displayName]
+              properties:
+                serverId: { type: string }
+                leafPub: { type: string }
+                displayName: { type: string }
+      responses:
+        "200":
+          description: Updated profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LeafView" }
+  /api/servers:
+    get:
+      tags: [Servers]
+      summary: List bound relay servers and signed policies
+      responses:
+        "200":
+          description: Bound servers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ServerView" }
+  /api/servers/invite:
+    post:
+      tags: [Servers]
+      summary: Pin relay server public key and redeem an invite code
+      description: Multiple licenses on the same Station Server may independently bind the same relay server; each binding receives a distinct `serverId`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rootPub, inviteCode]
+              properties:
+                rootPub: { type: string }
+                inviteCode: { type: string, example: RSON-INVITE-2:... }
+                wsUrl: { type: string, description: Optional WebSocket URL override }
+      responses:
+        "200":
+          description: Server binding created or updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerView" }
+  /api/servers/connect:
+    post:
+      tags: [Servers]
+      summary: Reconnect a bound relay server
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId]
+              properties:
+                serverId: { type: string }
+                wsUrl: { type: string }
+      responses:
+        "200":
+          description: Connected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/servers/disconnect:
+    post:
+      tags: [Servers]
+      summary: Disconnect a bound relay server
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId]
+              properties:
+                serverId: { type: string }
+      responses:
+        "200":
+          description: Disconnected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/channels:
+    get:
+      tags: [Channels]
+      summary: List joined channels
+      parameters:
+        - name: serverId
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Channel list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChannelView" }
+    post:
+      tags: [Channels]
+      summary: Create an open, private, or personal broadcast channel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, leafPub, kind, title]
+              properties:
+                serverId: { type: string }
+                leafPub: { type: string }
+                slug: { type: string, description: Optional for public channels; auto-generated when omitted }
+                kind: { type: string, enum: [public, private, personal] }
+                title: { type: string }
+      responses:
+        "201":
+          description: Created channel (includes `joinToken` for private channels)
+  /api/channels/resolve:
+    post:
+      tags: [Channels]
+      summary: Resolve a domain-style channel address or invite link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, address]
+              properties:
+                serverId: { type: string }
+                address: { type: string, example: "#tea.room@chat.example" }
+                token: { type: string }
+      responses:
+        "200":
+          description: Resolved channel info
+  /api/channels/join:
+    post:
+      tags: [Channels]
+      summary: Join a resolved channel with a callsign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, leafPub, channelId, hostServer, kind]
+              properties:
+                serverId: { type: string }
+                leafPub: { type: string }
+                channelId: { type: string }
+                hostServer: { type: string }
+                slug: { type: string }
+                kind: { type: string }
+                title: { type: string }
+                token: { type: string }
+      responses:
+        "200":
+          description: Joined sequence position
+  /api/channels/leave:
+    post:
+      tags: [Channels]
+      summary: Leave a channel for the specified callsign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, leafPub]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                leafPub: { type: string }
+      responses:
+        "200":
+          description: Left channel
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/channels/members:
+    get:
+      tags: [Channels]
+      summary: List cached channel members and roles
+      parameters:
+        - name: serverId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: channelId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/MemberView" }
+  /api/channels/role:
+    post:
+      tags: [Channels]
+      summary: Update a member's channel role (owner/admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, actorLeaf, targetLeaf, role]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                actorLeaf: { type: string }
+                targetLeaf: { type: string }
+                role: { type: string, enum: [owner, admin, member] }
+      responses:
+        "200":
+          description: Role updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/channels/ban:
+    post:
+      tags: [Channels]
+      summary: Ban a callsign with root-level Shadow Freeze
+      description: Triggers root-level ban while sibling callsigns under the same license are silently frozen without broadcast association.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, actorLeaf, targetLeaf]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                actorLeaf: { type: string }
+                targetLeaf: { type: string }
+      responses:
+        "200":
+          description: Ban applied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/channels/messages:
+    get:
+      tags: [Messages & Cards]
+      summary: List locally stored messages in a channel
+      parameters:
+        - name: serverId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: channelId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Messages
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/MessageView" }
+    post:
+      tags: [Messages & Cards]
+      summary: Send a channel message or directed whisper
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, senderLeaf]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                senderLeaf: { type: string }
+                targetLeaf: { type: string, description: Optional recipient for a channel whisper }
+                text: { type: string }
+                replyTo: { type: string }
+                mentions:
+                  type: array
+                  items: { type: string }
+                attachmentIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        "201":
+          description: Sent message
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageView" }
+  /api/channels/cards:
+    post:
+      tags: [Messages & Cards]
+      summary: Send a declarative card message
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, senderLeaf, cardType, fallbackText]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                senderLeaf: { type: string }
+                targetLeaf: { type: string }
+                cardType: { type: string, example: bot.deploy_status.v1 }
+                data:
+                  type: object
+                  additionalProperties: true
+                fallbackText: { type: string }
+      responses:
+        "201":
+          description: Sent card message
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageView" }
+  /api/messages/retract:
+    post:
+      tags: [Messages & Cards]
+      summary: Send a gentleman's-agreement retract notice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, messageId, senderLeaf]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                messageId: { type: string }
+                senderLeaf: { type: string }
+      responses:
+        "200":
+          description: Retract notice sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/channels/sync:
+    post:
+      tags: [History Sync]
+      summary: Pull missing buffered messages from the relay server
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+      responses:
+        "200":
+          description: Sync summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  inserted: { type: integer }
+                  atSeq: { type: integer, format: int64 }
+  /api/channels/sync/offer:
+    post:
+      tags: [History Sync]
+      summary: Issue a one-time sys.sync_offer E2E history sync card
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, providerLeaf]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                providerLeaf: { type: string }
+                targetLeaf: { type: string }
+                ttlMinutes: { type: integer, format: int64, default: 15 }
+      responses:
+        "201":
+          description: Offer created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncOfferResult" }
+  /api/channels/sync/accept:
+    post:
+      tags: [History Sync]
+      summary: Accept a sys.sync_offer card via the blind relay bridge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, receiverLeaf, offerHex]
+              properties:
+                serverId: { type: string }
+                receiverLeaf: { type: string }
+                offerHex: { type: string }
+      responses:
+        "200":
+          description: Inserted historical message count
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncAcceptResult" }
+  /api/contacts:
+    get:
+      tags: [Contacts & DM]
+      summary: List saved QSL contact cards
+      responses:
+        "200":
+          description: Contacts
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ContactView" }
+  /api/contacts/export:
+    post:
+      tags: [Contacts & DM]
+      summary: Export a signed RSON-CARD-2 QSL card
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, leafPub]
+              properties:
+                serverId: { type: string }
+                leafPub: { type: string }
+                note: { type: string }
+      responses:
+        "200":
+          description: Encoded QSL card
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  card: { type: string }
+  /api/contacts/import:
+    post:
+      tags: [Contacts & DM]
+      summary: Verify server cosignature and save an RSON-CARD-2 QSL card
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, card]
+              properties:
+                serverId: { type: string }
+                card: { type: string }
+      responses:
+        "201":
+          description: Imported contact
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactView" }
+  /api/dm:
+    get:
+      tags: [Contacts & DM]
+      summary: List direct message sessions
+      responses:
+        "200":
+          description: DM sessions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DMView" }
+  /api/dm/request:
+    post:
+      tags: [Contacts & DM]
+      summary: Request a new direct message session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, initiatorLeaf, targetLeaf]
+              properties:
+                serverId: { type: string }
+                initiatorLeaf: { type: string }
+                targetLeaf: { type: string }
+                targetAgreePub: { type: string }
+      responses:
+        "201":
+          description: DM request created
+  /api/dm/accept:
+    post:
+      tags: [Contacts & DM]
+      summary: Accept an incoming direct message request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, receiverLeaf, peerLeaf]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                receiverLeaf: { type: string }
+                peerLeaf: { type: string }
+                peerAgreePub: { type: string }
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/dm/reject:
+    post:
+      tags: [Contacts & DM]
+      summary: Reject a direct message request (optionally silently)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, receiverLeaf]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                receiverLeaf: { type: string }
+                silent: { type: boolean }
+      responses:
+        "200":
+          description: Rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/dm/destroy:
+    post:
+      tags: [Contacts & DM]
+      summary: Destroy a DM session and wipe local session keys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, actorLeaf]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                actorLeaf: { type: string }
+      responses:
+        "200":
+          description: Destroyed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/dm/send:
+    post:
+      tags: [Contacts & DM]
+      summary: Send an E2EE direct message (refuses silent downgrade)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, senderLeaf]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                senderLeaf: { type: string }
+                text: { type: string }
+                replyTo: { type: string }
+                attachments:
+                  type: array
+                  items: { type: object }
+                allowPlaintextIfForbidden: { type: boolean }
+      responses:
+        "201":
+          description: Sent DM message
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageView" }
+  /api/mutes:
+    get:
+      tags: [Privacy & Presence]
+      summary: List locally muted callsigns
+      responses:
+        "200":
+          description: Muted callsign hex keys
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: string }
+    post:
+      tags: [Privacy & Presence]
+      summary: Mute or unmute a specific callsign locally
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [leafPub, muted]
+              properties:
+                leafPub: { type: string }
+                muted: { type: boolean }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/blocks:
+    post:
+      tags: [Privacy & Presence]
+      summary: Add or remove an opaque root-level block via a callsign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, targetLeaf, blocked]
+              properties:
+                serverId: { type: string }
+                targetLeaf: { type: string }
+                blocked: { type: boolean }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/presence:
+    post:
+      tags: [Privacy & Presence]
+      summary: Set client-controlled presence preference on a relay
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, mode]
+              properties:
+                serverId: { type: string }
+                mode: { type: string, enum: [online, hidden, contacts_only] }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/presence/query:
+    post:
+      tags: [Privacy & Presence]
+      summary: Query anti-probe presence of a peer in a shared context
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, contextChannelId, targetLeaf]
+              properties:
+                serverId: { type: string }
+                contextChannelId: { type: string }
+                targetLeaf: { type: string }
+      responses:
+        "200":
+          description: Presence result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state: { type: string }
+  /api/media/upload:
+    post:
+      tags: [Media & Stickers]
+      summary: Upload media (supports S3 presigned direct upload & client encryption)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, uploaderLeaf, dataBase64]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                uploaderLeaf: { type: string }
+                contentType: { type: string }
+                dataBase64: { type: string }
+                encrypt: { type: boolean }
+      responses:
+        "201":
+          description: Uploaded object descriptor (includes `fileKey` when `encrypt: true`)
+  /api/media/download:
+    get:
+      tags: [Media & Stickers]
+      summary: Download media (decrypts automatically when DM key is cached)
+      parameters:
+        - name: serverId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: channelId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: objectId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: viewerLeaf
+          in: query
+          required: true
+          schema: { type: string }
+        - name: fileKey
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Safe binary media response (`X-Content-Type-Options: nosniff`)
+  /api/stickers:
+    get:
+      tags: [Media & Stickers]
+      summary: List favorite local stickers
+      responses:
+        "200":
+          description: Favorite stickers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/StickerView" }
+  /api/stickers/import:
+    post:
+      tags: [Media & Stickers]
+      summary: Import a sticker image into the local SHA-256 cache (max 2 MiB)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentType, dataBase64]
+              properties:
+                contentType: { type: string }
+                dataBase64: { type: string }
+                width: { type: integer }
+                height: { type: integer }
+                alt: { type: string }
+      responses:
+        "201":
+          description: Imported sticker
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StickerView" }
+  /api/stickers/favorite:
+    post:
+      tags: [Media & Stickers]
+      summary: Toggle favorite status on a cached sticker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sha256, favorite]
+              properties:
+                sha256: { type: string }
+                favorite: { type: boolean }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/stickers/send:
+    post:
+      tags: [Media & Stickers]
+      summary: Send a cached sticker message with relay fingerprint deduplication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serverId, channelId, senderLeaf, sha256]
+              properties:
+                serverId: { type: string }
+                channelId: { type: string }
+                senderLeaf: { type: string }
+                targetLeaf: { type: string }
+                sha256: { type: string }
+      responses:
+        "201":
+          description: Sent sticker message
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageView" }
+  /api/stickers/blob:
+    get:
+      tags: [Media & Stickers]
+      summary: Fetch sticker image bytes (local cache first, relay fallback)
+      parameters:
+        - name: sha256
+          in: query
+          required: true
+          schema: { type: string }
+        - name: serverId
+          in: query
+          required: false
+          schema: { type: string }
+        - name: channelId
+          in: query
+          required: false
+          schema: { type: string }
+        - name: objectId
+          in: query
+          required: false
+          schema: { type: string }
+        - name: viewerLeaf
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Sticker image (`X-Sticker-Cache: hit|miss`)
+  /api/style-packs:
+    get:
+      tags: [Style Packs]
+      summary: List installed style packs
+      responses:
+        "200":
+          description: Style packs
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/StylePackView" }
+    post:
+      tags: [Style Packs]
+      summary: Install or update a style pack
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StylePackView" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+    delete:
+      tags: [Style Packs]
+      summary: Remove a style pack
+      parameters:
+        - name: packId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Removed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/style-slots:
+    get:
+      tags: [Style Packs]
+      summary: Get singular slot preferences (colors, typography, layout)
+      responses:
+        "200":
+          description: Slot map
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: { type: string }
+    post:
+      tags: [Style Packs]
+      summary: Set active pack for a singular slot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slot, packId]
+              properties:
+                slot: { type: string, enum: [colors, typography, layout] }
+                packId: { type: string }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OkResponse" }
+  /api/lan/discovered:
+    get:
+      tags: [LAN Sync]
+      summary: List anonymous privacy-safe LAN beacons
+      responses:
+        "200":
+          description: Discovered peers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DiscoveredLANPeer" }
+  /api/lan/peers:
+    get:
+      tags: [LAN Sync]
+      summary: List paired LAN Station Servers
+      responses:
+        "200":
+          description: Paired peers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LANPeerView" }
+  /api/lan/pair/start:
+    post:
+      tags: [LAN Sync]
+      summary: Start a 6-character LAN pairing session (admin only)
+      responses:
+        "200":
+          description: Pairing session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LANPairingSession" }
+  /api/lan/pair/complete:
+    post:
+      tags: [LAN Sync]
+      summary: Complete mutual LAN pairing with a peer (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [peerAddr, code, nonce, responderId, selfAddr]
+              properties:
+                peerAddr: { type: string }
+                code: { type: string }
+                nonce: { type: string }
+                responderId: { type: string }
+                selfAddr: { type: string }
+                label: { type: string }
+      responses:
+        "200":
+          description: Paired peer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LANPeerView" }
+  /api/lan/sync:
+    post:
+      tags: [LAN Sync]
+      summary: Trigger root-anchored encrypted LAN sync (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [peerId]
+              properties:
+                peerId: { type: string }
+      responses:
+        "200":
+          description: Sync result
+  /api/lan/p2p/pair:
+    post:
+      tags: [LAN Sync]
+      summary: Internal peer-to-peer LAN pairing endpoint
+      security: []
+      responses:
+        "200":
+          description: Pairing response
+        "401":
+          description: Invalid pairing proof
+  /api/lan/p2p/sync:
+    post:
+      tags: [LAN Sync]
+      summary: Internal peer-to-peer encrypted LAN sync endpoint
+      security: []
+      responses:
+        "200":
+          description: Encrypted sync bundle
+        "401":
+          description: Peer not paired or invalid proof
+  /api/export/backup:
+    post:
+      tags: [Backup & Archive]
+      summary: Export an encrypted RSONEXP2 CBOR backup
+      description: Full backups require admin role when auth is enabled; license-scoped exports require access to `rootPub`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passphrase]
+              properties:
+                passphrase: { type: string }
+                rootPub: { type: string, description: Optional license filter }
+      responses:
+        "200":
+          description: Binary `.rsonexp2` container
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+  /api/import/backup:
+    post:
+      tags: [Backup & Archive]
+      summary: Import and merge an encrypted RSONEXP2 backup (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passphrase, dataBase64]
+              properties:
+                passphrase: { type: string }
+                dataBase64: { type: string }
+      responses:
+        "200":
+          description: Import summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupImportSummary" }
+  /api/export/archive:
+    get:
+      tags: [Backup & Archive]
+      summary: Export readable JSON or Markdown channel archive
+      parameters:
+        - name: serverId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: channelId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [json, md, markdown], default: json }
+      responses:
+        "200":
+          description: Channel archive file

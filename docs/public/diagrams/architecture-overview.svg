@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif">
+  <defs>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FA86C4" />
+      <stop offset="100%" stop-color="#87CEEB" />
+    </linearGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8" />
+    </marker>
+    <marker id="arrowPink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#EC4899" />
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="920" height="420" rx="18" fill="#F8FAFC" />
+  <rect x="0" y="0" width="920" height="6" rx="3" fill="url(#accentGrad)" />
+
+  <text x="32" y="42" font-size="18" font-weight="700" fill="#0F172A">Resonare 三层解耦总体架构</text>
+  <text x="32" y="64" font-size="12" fill="#475569">电台服务器（Station Server）才是客户端本体；人类前端与 AI Agent 适配器通过同一标准 API 平权接入</text>
+
+  <rect x="28" y="92" width="230" height="296" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5" />
+  <text x="46" y="120" font-size="13" font-weight="700" fill="#0F172A">终端形态与生态层</text>
+  <rect x="46" y="136" width="194" height="52" rx="10" fill="#FDF2F8" stroke="#F9A8D4" />
+  <text x="60" y="158" font-size="13" font-weight="600" fill="#9D174D">Web / 桌面 / Android</text>
+  <text x="60" y="176" font-size="11" fill="#64748B">React + TS · MyGo 薄壳</text>
+  <rect x="46" y="200" width="194" height="46" rx="10" fill="#F1F5F9" stroke="#CBD5E1" />
+  <text x="60" y="222" font-size="13" font-weight="600" fill="#334155">TUI 终端客户端</text>
+  <text x="60" y="238" font-size="11" fill="#64748B">resonare-tui</text>
+  <rect x="46" y="258" width="194" height="56" rx="10" fill="#F0F9FF" stroke="#7DD3FC" />
+  <text x="60" y="281" font-size="13" font-weight="600" fill="#0369A1">Bot 适配器 / AI Agent</text>
+  <text x="60" y="299" font-size="11" fill="#64748B">ecosystem/ · MITNC 物理隔离</text>
+  <rect x="46" y="328" width="194" height="42" rx="8" fill="#ECFDF5" stroke="#6EE7B7" stroke-dasharray="4 3" />
+  <text x="60" y="353" font-size="11" font-weight="600" fill="#065F46">无特殊权限通道 · 人机完全平权</text>
+
+  <rect x="332" y="92" width="256" height="296" rx="14" fill="#FFFFFF" stroke="#FA86C4" stroke-width="2" />
+  <text x="350" y="120" font-size="13" font-weight="700" fill="#0F172A">电台服务器（客户端本体）</text>
+  <text x="350" y="138" font-size="11" fill="#64748B">resonare-leaf / 内嵌 pkg/leafembed</text>
+  <rect x="350" y="152" width="220" height="52" rx="10" fill="#FFF7FB" stroke="#FBCFE8" />
+  <text x="364" y="174" font-size="12" font-weight="600" fill="#831843">本地加密保险库与 SQLite</text>
+  <text x="364" y="192" font-size="11" fill="#64748B">执照 / 呼号私钥 · 历史消息 · 表情缓存</text>
+  <rect x="350" y="216" width="220" height="50" rx="10" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="364" y="238" font-size="12" font-weight="600" fill="#1E293B">多用户访问与执照隔离</text>
+  <text x="364" y="255" font-size="11" fill="#64748B">独立模式鉴权 · station.state_changed</text>
+  <rect x="350" y="278" width="220" height="48" rx="10" fill="#F0F9FF" stroke="#BAE6FD" />
+  <text x="364" y="299" font-size="12" font-weight="600" fill="#0C4A6E">多中继台并发连接</text>
+  <text x="364" y="316" font-size="11" fill="#64748B">TOFU 公钥固定 · 断线重连 · 增量同步</text>
+  <rect x="350" y="338" width="220" height="34" rx="8" fill="#F8FAFC" stroke="#E2E8F0" />
+  <text x="364" y="359" font-size="11" fill="#475569">局域网匿名薄广播与按执照配对同步</text>
+
+  <rect x="662" y="92" width="230" height="194" rx="14" fill="#FFFFFF" stroke="#87CEEB" stroke-width="2" />
+  <text x="680" y="120" font-size="13" font-weight="700" fill="#0F172A">中继台服务端</text>
+  <text x="680" y="138" font-size="11" fill="#64748B">resonare-server（OCI 镜像）</text>
+  <rect x="680" y="152" width="194" height="44" rx="9" fill="#F0F9FF" stroke="#BAE6FD" />
+  <text x="694" y="172" font-size="12" font-weight="600" fill="#075985">CBOR 线协议 + 盲搭桥</text>
+  <text x="694" y="188" font-size="10.5" fill="#64748B">原始字节签名 · 滚动缓冲</text>
+  <rect x="680" y="206" width="92" height="36" rx="8" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="698" y="229" font-size="11.5" font-weight="600" fill="#334155">SQLite / PG</text>
+  <rect x="782" y="206" width="92" height="36" rx="8" fill="#FDF2F8" stroke="#F9A8D4" />
+  <text x="798" y="229" font-size="11.5" font-weight="600" fill="#9D174D">管理面板</text>
+  <text x="680" y="268" font-size="10.5" fill="#64748B">配额 · 限流 · 邀请码 · 策略签名</text>
+
+  <rect x="662" y="308" width="230" height="80" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="680" y="336" font-size="13" font-weight="700" fill="#0F172A">对象存储（S3 兼容）</text>
+  <text x="680" y="356" font-size="11" fill="#64748B">MinIO / R2 / S3 私有桶或本地回退</text>
+  <text x="680" y="374" font-size="11" fill="#0369A1">预签名 URL 直传直下 · 指纹去重</text>
+
+  <line x1="258" y1="168" x2="328" y2="168" stroke="#EC4899" stroke-width="2" marker-end="url(#arrowPink)" />
+  <line x1="258" y1="224" x2="328" y2="224" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrowSlate)" />
+  <line x1="258" y1="286" x2="328" y2="286" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrowBlue)" />
+  <text x="293" y="156" font-size="10" font-weight="600" fill="#9D174D" text-anchor="middle">HTTP + WS</text>
+  <text x="293" y="274" font-size="10" font-weight="600" fill="#0369A1" text-anchor="middle">JSON API</text>
+
+  <line x1="588" y1="200" x2="658" y2="200" stroke="#38BDF8" stroke-width="2.2" marker-start="url(#arrowBlue)" marker-end="url(#arrowBlue)" />
+  <text x="623" y="186" font-size="10" font-weight="600" fill="#0369A1" text-anchor="middle">WSS CBOR</text>
+
+  <path d="M 588 308 L 625 308 L 625 350 L 658 350" fill="none" stroke="#EC4899" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrowPink)" />
+  <text x="624" y="370" font-size="10" font-weight="600" fill="#9D174D" text-anchor="middle">直传直下</text>
+
+  <line x1="777" y1="286" x2="777" y2="305" stroke="#64748B" stroke-width="1.5" marker-end="url(#arrowSlate)" />
+  <text x="822" y="301" font-size="9.5" fill="#64748B">签发预签名票据</text>
+</svg>

@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 390" width="920" height="390" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif">
+  <defs>
+    <linearGradient id="idGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FA86C4" />
+      <stop offset="100%" stop-color="#87CEEB" />
+    </linearGradient>
+    <marker id="arrDark" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+    </marker>
+    <marker id="arrPink2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#EC4899" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="920" height="390" rx="18" fill="#F8FAFC" />
+  <rect x="0" y="0" width="920" height="6" rx="3" fill="url(#idGrad)" />
+
+  <text x="32" y="42" font-size="18" font-weight="700" fill="#0F172A">双层身份模型与防关联隔离边界</text>
+  <text x="32" y="64" font-size="12" fill="#475569">执照（Root）仅用户与中继台可见，用于监管与归属；呼号（Leaf）对外公开，彼此默认无法关联</text>
+
+  <rect x="28" y="92" width="276" height="266" rx="14" fill="#FFFFFF" stroke="#F9A8D4" stroke-width="2" />
+  <rect x="44" y="108" width="126" height="22" rx="11" fill="#FDF2F8" />
+  <text x="58" y="123" font-size="11" font-weight="700" fill="#9D174D">内部信任层（不对外）</text>
+  <text x="44" y="156" font-size="15" font-weight="700" fill="#0F172A">执照（Root Identity）</text>
+  <text x="44" y="176" font-size="11.5" fill="#475569">类似 Root CA 的信任锚点</text>
+
+  <rect x="44" y="196" width="244" height="44" rx="10" fill="#F8FAFC" stroke="#CBD5E1" />
+  <text x="58" y="216" font-size="12" font-weight="600" fill="#1E293B">可见范围</text>
+  <text x="58" y="232" font-size="11" fill="#64748B">仅本人电台服务器 + 接入的中继台</text>
+
+  <rect x="44" y="250" width="244" height="44" rx="10" fill="#FDF2F8" stroke="#FBCFE8" />
+  <text x="58" y="270" font-size="12" font-weight="600" fill="#9D174D">Shadow Freeze 根级封禁</text>
+  <text x="58" y="286" font-size="11" fill="#64748B">同群其他马甲静默冻结，绝不联动踢出</text>
+
+  <rect x="44" y="304" width="244" height="40" rx="10" fill="#F0F9FF" stroke="#BAE6FD" />
+  <text x="58" y="328" font-size="11.5" font-weight="600" fill="#0369A1">不透明拉黑：绝不回报拦截了哪个呼号</text>
+
+  <line x1="304" y1="224" x2="366" y2="224" stroke="#EC4899" stroke-width="2" marker-end="url(#arrPink2)" />
+  <text x="335" y="212" font-size="10" font-weight="600" fill="#9D174D" text-anchor="middle">签发授权</text>
+
+  <rect x="370" y="92" width="12" height="266" rx="6" fill="url(#idGrad)" opacity="0.85" />
+  <text x="376" y="378" font-size="10.5" font-weight="700" fill="#475569" text-anchor="middle">密码学隐私隔离墙</text>
+
+  <line x1="382" y1="158" x2="438" y2="158" stroke="#475569" stroke-width="1.8" marker-end="url(#arrDark)" />
+  <line x1="382" y1="226" x2="438" y2="226" stroke="#475569" stroke-width="1.8" marker-end="url(#arrDark)" />
+  <line x1="382" y1="294" x2="438" y2="294" stroke="#475569" stroke-width="1.8" marker-end="url(#arrDark)" />
+
+  <rect x="444" y="92" width="218" height="266" rx="14" fill="#FFFFFF" stroke="#87CEEB" stroke-width="2" />
+  <rect x="460" y="108" width="114" height="22" rx="11" fill="#F0F9FF" />
+  <text x="474" y="123" font-size="11" font-weight="700" fill="#0369A1">对外社交层（可见）</text>
+
+  <rect x="460" y="140" width="186" height="50" rx="10" fill="#F8FAFC" stroke="#7DD3FC" />
+  <text x="474" y="162" font-size="13" font-weight="700" fill="#0F172A">呼号 A · Aria</text>
+  <text x="474" y="179" font-size="11" fill="#64748B">日常聊天 / 个人广播</text>
+
+  <rect x="460" y="202" width="186" height="50" rx="10" fill="#F8FAFC" stroke="#7DD3FC" />
+  <text x="474" y="224" font-size="13" font-weight="700" fill="#0F172A">呼号 B · Echo</text>
+  <text x="474" y="241" font-size="11" fill="#64748B">技术讨论 / 同群共存</text>
+
+  <rect x="460" y="264" width="186" height="50" rx="10" fill="#F8FAFC" stroke="#7DD3FC" />
+  <text x="474" y="286" font-size="13" font-weight="700" fill="#0F172A">呼号 C · OpsBot</text>
+  <text x="474" y="303" font-size="11" fill="#64748B">独立公私钥 · 可按需上报 Bot</text>
+
+  <text x="460" y="338" font-size="11" fill="#64748B">群友视角：三个完全独立的陌生人</text>
+
+  <rect x="692" y="92" width="200" height="266" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="710" y="122" font-size="13" font-weight="700" fill="#0F172A">群友与外界能看到什么？</text>
+  <rect x="710" y="140" width="164" height="52" rx="10" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="722" y="162" font-size="11.5" font-weight="700" fill="#065F46">可见</text>
+  <text x="722" y="179" font-size="11" fill="#065F46">呼号名 · 公钥指纹 · 签名</text>
+  <rect x="710" y="204" width="164" height="52" rx="10" fill="#ECFDF5" stroke="#6EE7B7" />
+  <text x="722" y="226" font-size="11.5" font-weight="700" fill="#065F46">可控</text>
+  <text x="722" y="243" font-size="11" fill="#065F46">按单个呼号屏蔽轻语</text>
+  <rect x="710" y="268" width="164" height="72" rx="10" fill="#FEF2F2" stroke="#FCA5A5" />
+  <text x="722" y="290" font-size="11.5" font-weight="700" fill="#991B1B">绝对不可见</text>
+  <text x="722" y="308" font-size="10.5" fill="#7F1D1D">· 所属执照（Root）</text>
+  <text x="722" y="325" font-size="10.5" fill="#7F1D1D">· 关联马甲 / 真实归属</text>
+
+  <line x1="662" y1="226" x2="689" y2="226" stroke="#475569" stroke-width="1.6" marker-end="url(#arrDark)" />
+</svg>

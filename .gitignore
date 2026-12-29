@@ -4,6 +4,8 @@ dist/
 build/
 bin/
 .mygo/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
 apps/mygo-app/webdist/*
 !apps/mygo-app/webdist/.gitkeep
 cmd/resonare-server/admindist/*
