@@ -98,6 +98,7 @@ type ChannelView struct {
 	Kind       string `json:"kind"`
 	Title      string `json:"title"`
 	LeafPub    string `json:"leafPub"`
+	OwnerLeaf  string `json:"ownerLeaf,omitempty"`
 	LastSeq    uint64 `json:"lastSeq"`
 }
 

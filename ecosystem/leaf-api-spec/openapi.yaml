@@ -163,6 +163,7 @@ components:
         kind: { type: string, enum: [public, private, personal, dm] }
         title: { type: string }
         leafPub: { type: string }
+        ownerLeaf: { type: string }
         lastSeq: { type: integer, format: int64 }
     MemberView:
       type: object
