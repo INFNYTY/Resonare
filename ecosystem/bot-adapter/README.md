@@ -1,6 +1,6 @@
 # Resonare Bot Adapter (MITNC)
 
-Standalone protocol-converter module with **zero** imports of any Resonare AGPL Go package. Communicates exclusively with `resonare-leaf` over HTTP + WebSocket JSON.
+Standalone protocol-converter module with **zero** imports of any Resonare AGPL Go package. Communicates exclusively with `resonare-leaf` (**Station Server / 电台服务器**) over HTTP + WebSocket JSON. See [leaf-api-spec](../leaf-api-spec/README.md) for the full OpenAPI 3.1.0 schema and event catalog.
 
 ## Included Components
 - `pkg/leafclient`: HTTP + WS JSON client with exponential-backoff reconnect.

@@ -15,28 +15,46 @@ type CardView struct {
 	FallbackText string         `json:"fallbackText"`
 }
 
+type StickerView struct {
+	SHA256      string `json:"sha256"`
+	ObjectID    string `json:"objectId,omitempty"`
+	ContentType string `json:"contentType"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	Alt         string `json:"alt,omitempty"`
+	Favorite    bool   `json:"favorite,omitempty"`
+	SizeBytes   int64  `json:"sizeBytes,omitempty"`
+	Cached      bool   `json:"cached,omitempty"`
+}
+
 type MessageView struct {
-	ServerID     string    `json:"serverId"`
-	ChannelID    string    `json:"channelId"`
-	MessageID    string    `json:"messageId"`
-	ChannelSeq   uint64    `json:"channelSeq"`
-	ServerTimeMs int64     `json:"serverTimeMs"`
-	SenderLeaf   string    `json:"senderLeaf"`
-	TargetLeaf   string    `json:"targetLeaf,omitempty"`
-	Kind         string    `json:"kind"`
-	Text         string    `json:"text"`
-	Retracted    bool      `json:"retracted,omitempty"`
-	Card         *CardView `json:"card,omitempty"`
+	ServerID      string       `json:"serverId"`
+	ChannelID     string       `json:"channelId"`
+	MessageID     string       `json:"messageId"`
+	ChannelSeq    uint64       `json:"channelSeq"`
+	ServerTimeMs  int64        `json:"serverTimeMs"`
+	SenderLeaf    string       `json:"senderLeaf"`
+	TargetLeaf    string       `json:"targetLeaf,omitempty"`
+	Kind          string       `json:"kind"`
+	Text          string       `json:"text"`
+	Retracted     bool         `json:"retracted,omitempty"`
+	Encrypted     bool         `json:"encrypted,omitempty"`
+	ReplyTo       string       `json:"replyTo,omitempty"`
+	Mentions      []string     `json:"mentions,omitempty"`
+	AttachmentIDs []string     `json:"attachmentIds,omitempty"`
+	Sticker       *StickerView `json:"sticker,omitempty"`
+	Card          *CardView    `json:"card,omitempty"`
 }
 
 type SendMessageRequest struct {
-	ServerID   string   `json:"serverId"`
-	ChannelID  string   `json:"channelId"`
-	SenderLeaf string   `json:"senderLeaf"`
-	TargetLeaf string   `json:"targetLeaf,omitempty"`
-	Text       string   `json:"text"`
-	ReplyTo    string   `json:"replyTo,omitempty"`
-	Mentions   []string `json:"mentions,omitempty"`
+	ServerID      string   `json:"serverId"`
+	ChannelID     string   `json:"channelId"`
+	SenderLeaf    string   `json:"senderLeaf"`
+	TargetLeaf    string   `json:"targetLeaf,omitempty"`
+	Text          string   `json:"text"`
+	ReplyTo       string   `json:"replyTo,omitempty"`
+	Mentions      []string `json:"mentions,omitempty"`
+	AttachmentIDs []string `json:"attachmentIds,omitempty"`
 }
 
 type SendCardRequest struct {
@@ -84,8 +102,11 @@ type ChannelView struct {
 }
 
 type LeafView struct {
-	LeafPub     string `json:"leafPub"`
-	RootPub     string `json:"rootPub"`
-	Label       string `json:"label"`
-	DisplayName string `json:"displayName"`
+	LeafPub      string `json:"leafPub"`
+	RootPub      string `json:"rootPub"`
+	AgreementPub string `json:"agreementPub"`
+	Label        string `json:"label"`
+	DisplayName  string `json:"displayName"`
+	Revision     uint64 `json:"revision"`
+	CreatedMs    int64  `json:"createdMs"`
 }
