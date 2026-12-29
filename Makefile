@@ -32,7 +32,7 @@ tui-build:
 
 build-all: server-build leaf-build tui-build
 
-release-packages: build-all mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote
+release-packages: server-build leaf-build mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote
 	cd ecosystem/bot-adapter && go build -o ../../build/resonare-bot-adapter ./cmd/bot-adapter
 	cd build && sha256sum resonare-* > SHA256SUMS.txt
 

@@ -15,13 +15,13 @@
 
 ### 第一层：终端与生态层（薄外壳）
 
-无论你打开浏览器、桌面软件、Android App、命令行 TUI，还是运行一个 AI Agent 适配器，它们都**不直接连接中继台**，而是统一通过标准的 **HTTP + WebSocket JSON API** 与电台服务器通信：
+无论你打开浏览器、桌面软件、Android App，还是运行一个 AI Agent 适配器（以及后续规划中的 TUI 终端客户端），它们都**不直接连接中继台**，而是统一通过标准的 **HTTP + WebSocket JSON API** 与电台服务器通信：
 
 - **Web 静态应用（`apps/web`）**：React + TypeScript + 外部 Store，纯静态托管即可使用。
 - **桌面与 Android 薄壳（`apps/mygo-app`）**：基于 `egoist/mygo` 的轻外壳，提供两种发行形态：
   - **一体化内嵌包**：内置 `pkg/leafembed`，开机即用，零额外配置（单人模式，免强制登录）。
   - **远程直连包（`-tags remote`）**：连接你在 NAS / 家用主机上常驻的独立电台服务器。
-- **TUI 客户端（`cmd/resonare-tui`）**：面向服务器终端用户的轻量化客户端。
+- **TUI 终端原型（`cmd/resonare-tui`，v1.x 规划）**：仓库内已保留极简命令行 REPL 原型，暂不包含在 v1.0.0 首发包中，完整交互式 TUI 计划在后续版本完善。
 - **Bot 适配器（`ecosystem/bot-adapter`）**：MITNC 协议转换器，与人类 UI 走完全相同的 API。
 
 ### 第二层：电台服务器（客户端本体）

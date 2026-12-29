@@ -26,9 +26,9 @@
   <rect x="46" y="136" width="194" height="52" rx="10" fill="#FDF2F8" stroke="#F9A8D4" />
   <text x="60" y="158" font-size="13" font-weight="600" fill="#9D174D">Web / 桌面 / Android</text>
   <text x="60" y="176" font-size="11" fill="#64748B">React + TS · MyGo 薄壳</text>
-  <rect x="46" y="200" width="194" height="46" rx="10" fill="#F1F5F9" stroke="#CBD5E1" />
-  <text x="60" y="222" font-size="13" font-weight="600" fill="#334155">TUI 终端客户端</text>
-  <text x="60" y="238" font-size="11" fill="#64748B">resonare-tui</text>
+  <rect x="46" y="200" width="194" height="46" rx="10" fill="#F1F5F9" stroke="#CBD5E1" stroke-dasharray="4 3" />
+  <text x="60" y="222" font-size="12.5" font-weight="600" fill="#475569">TUI 终端原型（v1.x 规划）</text>
+  <text x="60" y="238" font-size="11" fill="#64748B">resonare-tui · 实验性</text>
   <rect x="46" y="258" width="194" height="56" rx="10" fill="#F0F9FF" stroke="#7DD3FC" />
   <text x="60" y="281" font-size="13" font-weight="600" fill="#0369A1">Bot 适配器 / AI Agent</text>
   <text x="60" y="299" font-size="11" fill="#64748B">ecosystem/ · MITNC 物理隔离</text>

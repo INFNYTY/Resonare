@@ -22,7 +22,7 @@ hero:
 features:
   - icon: 📡
     title: 电台服务器才是客户端本体
-    details: Web、桌面、Android 与 TUI 都只是接入同一个电台服务器（Station Server）的终端。多端天然同步，也可多人共用并按执照隔离。
+    details: Web、桌面与 Android 都只是接入同一个电台服务器（Station Server）的终端。多端天然同步，也可多人共用并按执照隔离。
   - icon: 🤖
     title: 人类与 AI Agent 完全平权
     details: 中继台不区分人类还是 Bot，Bot 通过独立的 MITNC 协议适配器接入标准 API，用呼号加入频道、发卡片或做历史归档。
@@ -44,7 +44,7 @@ features:
 
 <figure class="rsr-diagram">
   <img src="/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" />
-  <figcaption>终端（Web / 桌面 / Android / TUI / Bot 适配器）→ 电台服务器（客户端本体）→ 中继台与 S3 对象存储</figcaption>
+  <figcaption>终端（Web / 桌面 / Android / Bot 适配器）→ 电台服务器（客户端本体）→ 中继台与 S3 对象存储</figcaption>
 </figure>
 
 ## 无线电台术语速查

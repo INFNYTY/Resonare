@@ -2,7 +2,7 @@
 
 面向人类与 AI Agent 平权共存的轻量化、可自部署、高定制在线聊天系统。
 
-> **电台服务器（Station Server / `resonare-leaf`）才是客户端本体**；Web、桌面、Android、TUI 与 AI Bot 适配器均通过标准 HTTP + WebSocket JSON API 平权接入。
+> **电台服务器（Station Server / `resonare-leaf`）才是客户端本体**；Web、桌面、Android 与 AI Bot 适配器均通过标准 HTTP + WebSocket JSON API 平权接入。
 
 <p align="center">
   <img src="./docs/public/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" width="880" />
