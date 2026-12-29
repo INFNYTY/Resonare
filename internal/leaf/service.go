@@ -1,6 +1,7 @@
 package leaf
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -23,6 +24,7 @@ type Config struct {
 	MasterKey     []byte
 	Passphrase    string
 	IsBot         bool
+	Embedded      bool
 	Clock         func() time.Time
 	RPCTimeout    time.Duration
 	ReconnectBase time.Duration
@@ -433,6 +435,48 @@ func fallbackHostFromURL(wsURL, serverID string) string {
 	return serverID
 }
 
+func (s *Service) resolveServerBindingID(ctx context.Context, serverPub, rootPub []byte) (string, error) {
+	srvs, err := s.store.listServers(ctx)
+	if err != nil {
+		return "", err
+	}
+	byID := make(map[string]ServerRow, len(srvs))
+	for _, sv := range srvs {
+		byID[sv.ServerID] = sv
+		if bytes.Equal(sv.ServerPub, serverPub) && bytes.Equal(sv.RootPub, rootPub) {
+			return sv.ServerID, nil
+		}
+	}
+	baseID := hex.EncodeToString(serverPub)
+	if existing, ok := byID[baseID]; !ok {
+		return baseID, nil
+	} else if !bytes.Equal(existing.ServerPub, serverPub) {
+		return "", ErrServerPinMismatch
+	}
+	suffix := rootPub
+	if len(suffix) > 8 {
+		suffix = suffix[:8]
+	}
+	scopedID := baseID + "." + hex.EncodeToString(suffix)
+	if existing, ok := byID[scopedID]; !ok {
+		return scopedID, nil
+	} else if bytes.Equal(existing.ServerPub, serverPub) && bytes.Equal(existing.RootPub, rootPub) {
+		return scopedID, nil
+	} else if !bytes.Equal(existing.ServerPub, serverPub) {
+		return "", ErrServerPinMismatch
+	}
+	fullScopedID := baseID + "." + hex.EncodeToString(rootPub)
+	if existing, ok := byID[fullScopedID]; ok {
+		if !bytes.Equal(existing.ServerPub, serverPub) {
+			return "", ErrServerPinMismatch
+		}
+		if len(existing.RootPub) > 0 && !bytes.Equal(existing.RootPub, rootPub) {
+			return "", ErrConflict
+		}
+	}
+	return fullScopedID, nil
+}
+
 func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteCode, wsURLOverride string) (ServerView, error) {
 	payload, _, err := protocol.DecodeAndVerifyInviteCode(inviteCode)
 	if err != nil {
@@ -446,14 +490,9 @@ func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteC
 		return ServerView{}, ErrInvalidConfig
 	}
 
-	serverID := hex.EncodeToString(payload.ServerPub)
-	if existing, err := s.store.getServer(ctx, serverID); err == nil {
-		if !hexEqual(existing.ServerPub, payload.ServerPub) {
-			return ServerView{}, ErrServerPinMismatch
-		}
-		if len(existing.RootPub) > 0 && !hexEqual(existing.RootPub, rootPub) {
-			return ServerView{}, ErrConflict
-		}
+	serverID, err := s.resolveServerBindingID(ctx, payload.ServerPub, rootPub)
+	if err != nil {
+		return ServerView{}, err
 	}
 
 	rootPriv, err := s.loadRootPriv(ctx, rootPub)

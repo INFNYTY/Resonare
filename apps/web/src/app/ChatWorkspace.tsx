@@ -15,10 +15,11 @@ import {
   IconPlus,
   IconReply,
   IconSend,
+  IconSparkles,
   IconSticker,
   IconSun,
-  IconSync,
   IconTrash,
+  IconUser,
   IconWhisper,
 } from "../components/Icons";
 import { Lightbox } from "../components/Lightbox";
@@ -121,6 +122,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const [stickerOpen, setStickerOpen] = useState(false);
   const [selectedMsgId, setSelectedMsgId] = useState<string | null>(null);
   const [profileLeaf, setProfileLeaf] = useState<string | null>(null);
+  const [unreadBelow, setUnreadBelow] = useState(0);
   const [narrow, setNarrow] = useState(isNarrowScreen);
   const plusPresence = usePresence(plusOpen, 140);
   const stickerPresence = usePresence(stickerOpen, 140);
@@ -132,6 +134,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const plusRef = useRef<HTMLDivElement | null>(null);
   const stickerRef = useRef<HTMLDivElement | null>(null);
   const lastKeyRef = useRef<string>("");
+  const lastCountRef = useRef<number>(0);
 
   const activeServer = snap.servers.find((s) => s.serverId === snap.activeServerId);
   const serverChannels = snap.channels.filter((c) => c.serverId === snap.activeServerId);
@@ -151,6 +154,28 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
     () => Object.values(snap.unreadByChannel).reduce((sum, n) => sum + n, 0),
     [snap.unreadByChannel],
   );
+  const serverUnread = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const [k, n] of Object.entries(snap.unreadByChannel)) {
+      if (n <= 0) continue;
+      const idx = k.indexOf(":");
+      if (idx <= 0) continue;
+      const sid = k.slice(0, idx);
+      out[sid] = (out[sid] ?? 0) + n;
+    }
+    return out;
+  }, [snap.unreadByChannel]);
+  const filterUnread = useMemo(() => {
+    let groups = 0;
+    let dm = 0;
+    for (const ch of chatChannels) {
+      const n = snap.unreadByChannel[channelKey(ch.serverId, ch.channelId)] ?? 0;
+      if (n <= 0) continue;
+      if (ch.kind === "dm") dm += n;
+      else groups += n;
+    }
+    return { groups, dm };
+  }, [chatChannels, snap.unreadByChannel]);
   const pendingCount = snap.pendingDMRequests.length;
 
   useEffect(() => {
@@ -170,13 +195,18 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
         top: saved !== undefined ? saved : el.scrollHeight,
         behavior: "auto",
       });
-    } else {
+      setUnreadBelow(0);
+    } else if (messages.length > lastCountRef.current) {
       const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
       if (nearBottom) {
         el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+        setUnreadBelow(0);
+      } else {
+        setUnreadBelow((prev) => prev + (messages.length - lastCountRef.current));
       }
     }
     lastKeyRef.current = activeKey;
+    lastCountRef.current = messages.length;
   }, [activeKey, messages.length, snap.activeTab, activeChannel]);
 
   useEffect(() => {
@@ -187,9 +217,20 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   }, [draft]);
 
   const handleStreamScroll = useCallback(() => {
-    if (!activeKey || !streamRef.current) return;
-    chatStore.saveChannelScroll(activeKey, streamRef.current.scrollTop);
+    const el = streamRef.current;
+    if (!activeKey || !el) return;
+    chatStore.saveChannelScroll(activeKey, el.scrollTop);
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+      setUnreadBelow(0);
+    }
   }, [activeKey]);
+
+  const jumpToBottom = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    setUnreadBelow(0);
+  };
 
   useEffect(() => {
     if (!plusOpen && !stickerOpen) return;
@@ -319,7 +360,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
 
   const navTabs: Array<{ id: AppTab; label: string; icon: React.ReactNode; badge: number }> = [
     { id: "chats", label: t("tabs.chats"), icon: <IconChat size={20} />, badge: totalUnread },
-    { id: "moments", label: t("tabs.moments"), icon: <IconMoments size={20} />, badge: 0 },
+    { id: "moments", label: t("tabs.moments"), icon: <IconMoments size={20} />, badge: snap.unreadBroadcasts },
     { id: "contacts", label: t("tabs.contacts"), icon: <IconContacts size={20} />, badge: pendingCount },
     { id: "me", label: t("tabs.me"), icon: <IconMe size={20} />, badge: 0 },
   ];
@@ -327,18 +368,30 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const shellClasses = [
     "app-shell",
     snap.activeTab !== "chats" ? "app-shell-single" : "",
-    snap.inspectorOpen && activeChannel ? "app-shell-inspector" : "",
     snap.activeTab === "chats" && snap.mobileInDetail ? "app-shell-chat" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
+  const rootLabelByPub = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const r of snap.roots) {
+      map[r.rootPub] = r.label;
+    }
+    return map;
+  }, [snap.roots]);
+
+  const showRootInServer = snap.roots.length > 1;
   const serverOptions = [
-    ...snap.servers.map((srv) => ({
-      value: srv.serverId,
-      label: srv.hostServer,
-      meta: srv.connected ? t("nav.connected") : t("nav.offline"),
-    })),
+    ...snap.servers.map((srv) => {
+      const status = srv.connected ? t("nav.connected") : t("nav.offline");
+      const rootLabel = showRootInServer ? rootLabelByPub[srv.rootPub] : "";
+      return {
+        value: srv.serverId,
+        label: srv.hostServer,
+        meta: rootLabel ? `${rootLabel} · ${status}` : status,
+      };
+    }),
     { value: ADD_SERVER_VALUE, label: `+ ${t("nav.addServer")}` },
   ];
 
@@ -366,18 +419,24 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
 
         <div className="app-rail-divider" />
 
-        {snap.servers.map((srv) => (
-          <button
-            key={srv.serverId}
-            type="button"
-            className={`app-rail-btn app-rail-server ${srv.serverId === snap.activeServerId ? "app-rail-server-active" : ""}`}
-            onClick={() => void chatStore.selectServer(srv.serverId)}
-            data-tooltip={srv.hostServer}
-          >
-            {(srv.hostServer || "S").slice(0, 2).toUpperCase()}
-            <span className={`app-rail-dot ${srv.connected ? "app-rail-dot-on" : "app-rail-dot-off"}`} />
-          </button>
-        ))}
+        {snap.servers.map((srv) => {
+          const sUnread = serverUnread[srv.serverId] ?? 0;
+          const rootLabel = showRootInServer ? rootLabelByPub[srv.rootPub] : "";
+          const tip = rootLabel ? `${srv.hostServer} (${rootLabel})` : srv.hostServer;
+          return (
+            <button
+              key={srv.serverId}
+              type="button"
+              className={`app-rail-btn app-rail-server ${srv.serverId === snap.activeServerId ? "app-rail-server-active" : ""}`}
+              onClick={() => void chatStore.selectServer(srv.serverId)}
+              data-tooltip={tip}
+            >
+              {(srv.hostServer || "S").slice(0, 2).toUpperCase()}
+              {sUnread > 0 && <span className="app-rail-badge">{sUnread > 99 ? "99+" : sUnread}</span>}
+              <span className={`app-rail-dot ${srv.connected ? "app-rail-dot-on" : "app-rail-dot-off"}`} />
+            </button>
+          );
+        })}
 
         <button type="button" className="app-rail-btn" onClick={() => chatStore.setModal("server")} data-tooltip={t("nav.addServer")}>
           <IconPlus size={18} />
@@ -423,16 +482,20 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
           </div>
 
           <div className="app-filter-bar">
-            {(["all", "groups", "dm"] as const).map((f) => (
-              <button
-                key={f}
-                type="button"
-                className={`app-filter-pill ${filter === f ? "app-filter-pill-active" : ""}`}
-                onClick={() => setFilter(f)}
-              >
-                {f === "all" ? t("inbox.filterAll") : f === "groups" ? t("inbox.filterGroups") : t("inbox.filterDM")}
-              </button>
-            ))}
+            {(["all", "groups", "dm"] as const).map((f) => {
+              const count = f === "groups" ? filterUnread.groups : f === "dm" ? filterUnread.dm : 0;
+              return (
+                <button
+                  key={f}
+                  type="button"
+                  className={`app-filter-pill ${filter === f ? "app-filter-pill-active" : ""}`}
+                  onClick={() => setFilter(f)}
+                >
+                  <span>{f === "all" ? t("inbox.filterAll") : f === "groups" ? t("inbox.filterGroups") : t("inbox.filterDM")}</span>
+                  {count > 0 && <span className="app-filter-count">{count > 99 ? "99+" : count}</span>}
+                </button>
+              );
+            })}
           </div>
 
           <div className="app-sidebar-scroll">
@@ -447,13 +510,14 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                 )}
               </div>
             ) : (
-              filteredConversations.map(({ channel: ch, last, lastTime, unread }) => {
+              filteredConversations.map(({ channel: ch, key, last, lastTime, unread }) => {
                 const isActive = ch.channelId === snap.activeChannelId;
+                const mentionKind = snap.unreadMentionsByChannel[key];
                 return (
                   <button
                     key={ch.channelId}
                     type="button"
-                    className={`app-conv-item ${isActive ? "app-conv-item-active" : ""}`}
+                    className={`app-conv-item ${isActive ? "app-conv-item-active" : ""} ${unread > 0 ? "app-conv-item-unread" : ""}`}
                     onClick={() => void chatStore.selectChannel(ch.serverId, ch.channelId)}
                   >
                     {renderChannelAvatar(ch)}
@@ -463,7 +527,14 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                         <span className="app-conv-time">{formatInboxTime(lastTime)}</span>
                       </div>
                       <div className="app-conv-bottom">
-                        <span className="app-conv-preview">{previewText(last, t)}</span>
+                        <span className="app-conv-preview">
+                          {mentionKind && (
+                            <span className="app-conv-mention-tag">
+                              {mentionKind === "whisper" ? t("chat.badgeWhisper") : t("chat.badgeMention")}
+                            </span>
+                          )}
+                          {previewText(last, t)}
+                        </span>
                         {unread > 0 && <span className="app-unread-badge">{unread > 99 ? "99+" : unread}</span>}
                       </div>
                     </div>
@@ -479,22 +550,6 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
         className="app-stage"
         inert={narrow && snap.activeTab === "chats" && !snap.mobileInDetail ? true : undefined}
       >
-        {activeServer && !activeServer.connected && (
-          <div className="app-alert-bar app-alert-danger">
-            <span>{t("alert.disconnected")}</span>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
-              {t("poc.reconnect")}
-            </button>
-          </div>
-        )}
-        {snap.bannedNotice && (
-          <div className="app-alert-bar app-alert-danger">
-            <span>{t("alert.banned")}</span>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.dismissBannedNotice}>
-              {t("common.close")}
-            </button>
-          </div>
-        )}
         {snap.activeTab === "moments" ? (
           <>
             <header className="app-header">
@@ -502,6 +557,14 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                 <h1 className="app-header-title">{t("tabs.moments")}</h1>
               </div>
             </header>
+            {activeServer && !activeServer.connected && (
+              <div className="app-alert-bar app-alert-danger">
+                <span>{t("alert.disconnected")}</span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
+                  {t("poc.reconnect")}
+                </button>
+              </div>
+            )}
             <MomentsFeed snap={snap} singleChannel={undefined} t={t} />
           </>
         ) : snap.activeTab === "contacts" ? (
@@ -511,6 +574,14 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                 <h1 className="app-header-title">{t("tabs.contacts")}</h1>
               </div>
             </header>
+            {activeServer && !activeServer.connected && (
+              <div className="app-alert-bar app-alert-danger">
+                <span>{t("alert.disconnected")}</span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
+                  {t("poc.reconnect")}
+                </button>
+              </div>
+            )}
             <ContactsPane snap={snap} t={t} />
           </>
         ) : snap.activeTab === "me" ? (
@@ -520,6 +591,14 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                 <h1 className="app-header-title">{t("tabs.me")}</h1>
               </div>
             </header>
+            {activeServer && !activeServer.connected && (
+              <div className="app-alert-bar app-alert-danger">
+                <span>{t("alert.disconnected")}</span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
+                  {t("poc.reconnect")}
+                </button>
+              </div>
+            )}
             <MePane snap={snap} t={t} />
           </>
         ) : (
@@ -556,6 +635,23 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                 </div>
               )}
             </header>
+
+            {activeServer && !activeServer.connected && (
+              <div className="app-alert-bar app-alert-danger">
+                <span>{t("alert.disconnected")}</span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.reconnectServer(activeServer.serverId).catch(chatStore.showError)}>
+                  {t("poc.reconnect")}
+                </button>
+              </div>
+            )}
+            {snap.bannedNotice && (
+              <div className="app-alert-bar app-alert-danger">
+                <span>{t("alert.banned")}</span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.dismissBannedNotice}>
+                  {t("common.close")}
+                </button>
+              </div>
+            )}
 
             {dmDowngraded && (
               <div className="app-alert-bar">
@@ -990,32 +1086,31 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                               <span>{uploading ? t("chat.uploading") : t("composer.attachImage")}</span>
                             </button>
                             {!isDM && (
-                              <button
-                                type="button"
-                                className="app-plus-item"
-                                onClick={() => {
-                                  setPlusOpen(false);
-                                  void chatStore.issueSyncOffer(snap.directedTargetLeaf).catch(chatStore.showError);
-                                }}
-                              >
-                                <IconSync size={16} />
-                                <span>{t("chat.syncOfferBtn")}</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  className="app-plus-item"
+                                  onClick={() => {
+                                    setPlusOpen(false);
+                                    void chatStore.sendMyContactCard().catch(chatStore.showError);
+                                  }}
+                                >
+                                  <IconUser size={16} />
+                                  <span>{t("composer.sendMyCard")}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="app-plus-item"
+                                  onClick={() => {
+                                    setPlusOpen(false);
+                                    chatStore.setModal("cards");
+                                  }}
+                                >
+                                  <IconSparkles size={16} />
+                                  <span>{t("composer.sendCard")}</span>
+                                </button>
+                              </>
                             )}
-                            <button
-                              type="button"
-                              className="app-plus-item"
-                              onClick={() => {
-                                setPlusOpen(false);
-                                void chatStore
-                                  .syncChannel(activeChannel.serverId, activeChannel.channelId)
-                                  .then((r) => chatStore.showToast(t("toast.synced", { count: String(r.inserted) })))
-                                  .catch(chatStore.showError);
-                              }}
-                            >
-                              <IconSync size={16} />
-                              <span>{t("composer.syncHistory")}</span>
-                            </button>
                           </div>
                         )}
                       </div>
@@ -1046,6 +1141,11 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                       </button>
                     </div>
                   </div>
+                  {unreadBelow > 0 && (
+                    <button type="button" className="app-jump-bottom" onClick={jumpToBottom}>
+                      {t("chat.newMessagesJump", { count: String(unreadBelow) })}
+                    </button>
+                  )}
                 </div>
               </>
             )}
@@ -1073,7 +1173,14 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
         })}
       </nav>
 
-      <InspectorDrawer snap={snap} server={activeServer} channel={activeChannel} members={members} t={t} />
+      <InspectorDrawer
+        snap={snap}
+        server={activeServer}
+        channel={activeChannel}
+        members={members}
+        t={t}
+        onSelectMember={(leafPub) => setProfileLeaf(leafPub)}
+      />
       <ProfileSheet
         leafPub={profileLeaf}
         snap={snap}

@@ -38,9 +38,10 @@ func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+PathAPIHealth, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"runtime": "resonare-leaf",
-			"timeMs":  s.clock().UnixMilli(),
+			"ok":       true,
+			"runtime":  "resonare-leaf",
+			"embedded": s.cfg.Embedded,
+			"timeMs":   s.clock().UnixMilli(),
 		})
 	})
 
@@ -79,6 +80,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		s.publishStateChanged("roots", "", out.RootPub)
 		writeJSON(w, http.StatusCreated, out)
 	})
 
@@ -122,6 +124,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("leaves", "", req.RootPub)
 		writeJSON(w, http.StatusCreated, out)
 	})
 	mux.HandleFunc("POST "+PathAPILeavesRegister, func(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +178,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("profile", req.ServerID, "")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
@@ -218,6 +222,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("servers", out.ServerID, req.RootPub)
 		writeJSON(w, http.StatusOK, out)
 	})
 	mux.HandleFunc("POST "+PathAPIServersConnect, func(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +305,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("channels", req.ServerID, "")
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"serverId":   req.ServerID,
 			"channelId":  hex.EncodeToString(info.ChannelID[:]),
@@ -375,6 +381,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("channels", req.ServerID, "")
 		writeJSON(w, http.StatusOK, map[string]any{"joinedSeq": joinedSeq})
 	})
 	mux.HandleFunc("POST "+PathAPIChannelsLeave, func(w http.ResponseWriter, r *http.Request) {
@@ -404,6 +411,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("channels", req.ServerID, "")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("GET "+PathAPIChannelsMembers, func(w http.ResponseWriter, r *http.Request) {
@@ -789,6 +797,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("contacts", "", "")
 		writeJSON(w, http.StatusCreated, view)
 	})
 
@@ -823,6 +832,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		s.publishStateChanged("mutes", "", "")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
@@ -1301,6 +1311,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("stickers", "", "")
 		writeJSON(w, http.StatusCreated, view)
 	})
 	mux.HandleFunc("POST "+PathAPIStickersFavorite, func(w http.ResponseWriter, r *http.Request) {
@@ -1316,6 +1327,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("stickers", "", "")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("POST "+PathAPIStickersSend, func(w http.ResponseWriter, r *http.Request) {
@@ -1411,6 +1423,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("styles", "", "")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("DELETE "+PathAPIStylePacks, func(w http.ResponseWriter, r *http.Request) {
@@ -1423,6 +1436,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		s.publishStateChanged("styles", "", "")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("GET "+PathAPIStyleSlots, func(w http.ResponseWriter, r *http.Request) {
@@ -1446,6 +1460,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		s.publishStateChanged("styles", "", "")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
@@ -1559,6 +1574,7 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"enabled":       enabled,
 			"authenticated": !enabled || userPtr != nil,
+			"embedded":      s.cfg.Embedded,
 			"user":          userPtr,
 		})
 	})
@@ -1629,6 +1645,73 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("PUT "+PathAPIAuthUsers+"/{username}", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
+		username := r.PathValue("username")
+		var req struct {
+			Role         string   `json:"role"`
+			AllowedRoots []string `json:"allowedRoots"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.UpdateLocalUser(r.Context(), username, req.Role, req.AllowedRoots); err != nil {
+			status := http.StatusBadRequest
+			if err == ErrConflict {
+				status = http.StatusConflict
+			} else if err == ErrNotFound {
+				status = http.StatusNotFound
+			}
+			writeErr(w, status, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("DELETE "+PathAPIAuthUsers+"/{username}", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
+		username := r.PathValue("username")
+		if err := s.DeleteLocalUser(r.Context(), username); err != nil {
+			status := http.StatusBadRequest
+			if err == ErrConflict {
+				status = http.StatusConflict
+			} else if err == ErrNotFound {
+				status = http.StatusNotFound
+			}
+			writeErr(w, status, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST "+PathAPIAuthPassword, func(w http.ResponseWriter, r *http.Request) {
+		user, ok := userFromContext(r.Context())
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, ErrUnauthorized)
+			return
+		}
+		var req struct {
+			OldPassword string `json:"oldPassword"`
+			NewPassword string `json:"newPassword"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		sess, err := s.ChangeLocalPassword(r.Context(), user.Username, req.OldPassword, req.NewPassword)
+		if err != nil {
+			status := http.StatusBadRequest
+			if err == ErrUnauthorized {
+				status = http.StatusUnauthorized
+			}
+			writeErr(w, status, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sess)
 	})
 
 	mux.HandleFunc("GET "+PathAPILANDiscovered, func(w http.ResponseWriter, _ *http.Request) {

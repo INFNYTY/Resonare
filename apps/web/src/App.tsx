@@ -4,8 +4,8 @@ import { Modals } from "./app/Modals";
 import { OnboardingView } from "./app/OnboardingView";
 import { leafClient, type WsStatus } from "./client/leafClient";
 import { Logo } from "./components/Logo";
+import { NoticeStack } from "./components/NoticeStack";
 import { TooltipLayer } from "./components/TooltipLayer";
-import { useLastValue, usePresence } from "./hooks/usePresence";
 import { createTranslator } from "./i18n";
 import { chatStore } from "./store/chatStore";
 import { Workbench } from "./workbench/Workbench";
@@ -52,19 +52,7 @@ export function App() {
 function ChatHost() {
   const snap = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot);
   const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
-  const toastPresence = usePresence(Boolean(snap.toast), 170);
-  const lastToast = useLastValue(snap.toast, toastPresence.mounted);
-  const lastKind = useLastValue(snap.toastKind, toastPresence.mounted) ?? "info";
-
-  const toastEl = toastPresence.mounted && lastToast ? (
-    <div
-      role="status"
-      aria-live={lastKind === "error" ? "assertive" : "polite"}
-      className={`app-toast ${lastKind === "error" ? "app-toast-error" : ""} ${toastPresence.state === "exit" ? "app-toast-exit" : ""}`}
-    >
-      {lastToast}
-    </div>
-  ) : null;
+  const noticeEl = <NoticeStack notices={snap.notices} t={t} />;
 
   if (!snap.initialized) {
     return (
@@ -81,7 +69,7 @@ function ChatHost() {
     return (
       <>
         <LeafLoginView t={t} />
-        {toastEl}
+        {noticeEl}
       </>
     );
   }
@@ -91,7 +79,7 @@ function ChatHost() {
       <>
         <OnboardingView snap={snap} t={t} />
         <Modals snap={snap} t={t} />
-        {toastEl}
+        {noticeEl}
       </>
     );
   }
@@ -99,7 +87,7 @@ function ChatHost() {
   return (
     <>
       <ChatWorkspace snap={snap} t={t} />
-      {toastEl}
+      {noticeEl}
     </>
   );
 }

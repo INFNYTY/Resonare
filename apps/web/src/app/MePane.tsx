@@ -155,7 +155,29 @@ export function MePane({ snap, t }: MePaneProps) {
 
         <section className="app-settings-group">
           <div className="app-group-heading">{t("mePane.data")}</div>
+          {!snap.coreEmbedded && !snap.authEnabled && snap.roots.length > 1 && (
+            <div className="app-hint-banner">
+              <span>{t("station.multiRootHint")}</span>
+              <button
+                type="button"
+                className="rsr-btn app-btn-sm"
+                onClick={() => chatStore.setModal("station")}
+              >
+                {t("station.setupTitle")}
+              </button>
+            </div>
+          )}
           <div className="app-list-card">
+            <button type="button" className="app-settings-row" onClick={() => chatStore.setModal("station")}>
+              <span className="app-settings-icon"><IconShield size={18} /></span>
+              <span className="app-settings-label">{t("station.title")}</span>
+              <span className="app-settings-value">
+                {snap.coreEmbedded ? t("station.modeEmbedded") : t("station.modeStandalone")}
+                {" · "}
+                {snap.authEnabled && snap.currentUser ? snap.currentUser.username : t("station.accessUnprotected")}
+              </span>
+              <IconChevronRight size={16} className="app-settings-chevron" />
+            </button>
             <button type="button" className="app-settings-row" onClick={() => chatStore.setModal("backup")}>
               <span className="app-settings-icon"><IconDownload size={18} /></span>
               <span className="app-settings-label">{t("nav.backup")}</span>

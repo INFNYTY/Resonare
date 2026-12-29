@@ -28,6 +28,9 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
 
   const firstRoot = snap.roots[0];
   const firstLeaf = snap.leaves[0];
+  const noAssignedLicense = Boolean(
+    snap.authEnabled && snap.currentUser && snap.currentUser.role !== "admin" && snap.roots.length === 0,
+  );
 
   const goStep = (next: number) => {
     setDir(next > step ? "forward" : "backward");
@@ -35,6 +38,7 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
   };
 
   const handleContinueProfile = async () => {
+    if (noAssignedLicense) return;
     const cleanName = displayName.trim() || "Resonare";
     setBusy(true);
     try {
@@ -75,7 +79,19 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
             <Logo size={34} />
             <span className="app-onboarding-brand">{t("brand.name")}</span>
           </div>
-          <div className="app-row" style={{ gap: 6 }}>
+          <div className="app-row" style={{ gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+            {snap.authEnabled && snap.authenticated && (
+              <>
+                {snap.currentUser?.username && (
+                  <span className="rsr-mono" style={{ fontSize: 12, color: "var(--rsr-text-secondary)", padding: "0 6px" }}>
+                    {snap.currentUser.username}
+                  </span>
+                )}
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.logout()}>
+                  {t("auth.logout")}
+                </button>
+              </>
+            )}
             <button type="button" className="rsr-btn app-btn-sm" onClick={chatStore.toggleLocale}>
               <IconGlobe size={14} />
               <span>{t("wb.locale.switch")}</span>
@@ -151,10 +167,16 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
                 </div>
               )}
 
+              {noAssignedLicense && (
+                <div className="app-empty-card" style={{ margin: 0, textAlign: "left" }}>
+                  {t("onboarding.noLicenseAssigned")}
+                </div>
+              )}
+
               <button
                 type="button"
                 className="rsr-btn rsr-btn-accent app-btn-lg"
-                disabled={busy}
+                disabled={busy || noAssignedLicense}
                 onClick={() => void handleContinueProfile()}
               >
                 {t("onboarding.continueBtn")}

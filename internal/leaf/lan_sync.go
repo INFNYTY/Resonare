@@ -677,12 +677,28 @@ func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) 
 			res.Leaves++
 		}
 	}
+	serverIDRemap := make(map[string]string)
+	remapServerID := func(id string) string {
+		if mapped, ok := serverIDRemap[id]; ok {
+			return mapped
+		}
+		return id
+	}
 	for _, sv := range bundle.Servers {
 		if _, err := s.store.getRoot(ctx, sv.RootPub); err != nil {
 			continue
 		}
+		targetID := sv.ServerID
+		if existing, err := s.store.getServer(ctx, targetID); err == nil && len(existing.RootPub) > 0 && !bytes.Equal(existing.RootPub, sv.RootPub) {
+			resolvedID, rErr := s.resolveServerBindingID(ctx, sv.ServerPub, sv.RootPub)
+			if rErr != nil {
+				continue
+			}
+			serverIDRemap[sv.ServerID] = resolvedID
+			targetID = resolvedID
+		}
 		_ = s.store.upsertServer(ctx, ServerRow{
-			ServerID:   sv.ServerID,
+			ServerID:   targetID,
 			ServerPub:  sv.ServerPub,
 			HostServer: sv.HostServer,
 			WSURL:      sv.WSURL,
@@ -694,8 +710,9 @@ func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) 
 		if _, err := s.store.getLeaf(ctx, ch.LeafPub); err != nil {
 			continue
 		}
+		sid := remapServerID(ch.ServerID)
 		if err := s.store.upsertChannel(ctx, ChannelRow{
-			ServerID:   ch.ServerID,
+			ServerID:   sid,
 			ChannelID:  ch.ChannelID,
 			HostServer: ch.HostServer,
 			Slug:       ch.Slug,
@@ -705,11 +722,12 @@ func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) 
 			LastSeq:    ch.LastSeq,
 		}); err == nil {
 			res.Channels++
-			allowedChannels[memberCacheKey(ch.ServerID, ch.ChannelID)] = true
+			allowedChannels[memberCacheKey(sid, ch.ChannelID)] = true
 		}
 	}
 	for _, m := range bundle.Messages {
-		if !allowedChannels[memberCacheKey(m.ServerID, m.ChannelID)] {
+		sid := remapServerID(m.ServerID)
+		if !allowedChannels[memberCacheKey(sid, m.ChannelID)] {
 			continue
 		}
 		var obj protocol.SignedObject
@@ -719,7 +737,7 @@ func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) 
 		if err := protocol.VerifySigned(&obj); err != nil {
 			continue
 		}
-		row, inserted, err := s.persistDelta(ctx, m.ServerID, protocol.DeltaFrame{
+		row, inserted, err := s.persistDelta(ctx, sid, protocol.DeltaFrame{
 			ChannelID:    m.ChannelID,
 			ChannelSeq:   m.ChannelSeq,
 			ServerTimeMs: m.ServerTimeMs,
@@ -733,7 +751,7 @@ func (s *Service) mergeLANSyncBundle(ctx context.Context, bundle lanSyncBundle) 
 			res.Messages++
 		}
 		if m.Retracted && row.MessageID != ([16]byte{}) {
-			_ = s.store.markMessageRetracted(ctx, m.ServerID, m.ChannelID, row.MessageID)
+			_ = s.store.markMessageRetracted(ctx, sid, m.ChannelID, row.MessageID)
 		}
 	}
 	for _, c := range bundle.Contacts {

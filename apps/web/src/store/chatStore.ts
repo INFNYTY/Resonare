@@ -130,11 +130,29 @@ export interface PendingDMRequest {
 export type ModalName =
   | null
   | "channel"
+  | "broadcast"
+  | "cards"
+  | "station"
   | "server"
   | "identity"
   | "contacts"
   | "styles"
   | "backup";
+
+export interface LocalUserView {
+  username: string;
+  role: string;
+  allowedRoots: string[];
+  createdMs?: number;
+}
+
+export interface AppNotice {
+  id: number;
+  kind: "info" | "warn" | "error";
+  message: string;
+  detail?: string;
+  onRetry?: () => void;
+}
 
 export interface BackupSummary {
   roots: number;
@@ -180,6 +198,9 @@ export interface ChatSnapshot {
   authEnabled: boolean;
   authenticated: boolean;
   authToken: string;
+  coreEmbedded: boolean;
+  currentUser: LocalUserView | null;
+  localUsers: LocalUserView[];
   theme: ThemeMode;
   locale: Locale;
   roots: RootView[];
@@ -190,6 +211,8 @@ export interface ChatSnapshot {
   membersByChannel: Record<string, MemberView[]>;
   peerNames: Record<string, string>;
   unreadByChannel: Record<string, number>;
+  unreadMentionsByChannel: Record<string, "whisper" | "mention">;
+  unreadBroadcasts: number;
   dms: DMView[];
   contacts: ContactView[];
   mutedLeaves: string[];
@@ -208,13 +231,13 @@ export interface ChatSnapshot {
   mobileInDetail: boolean;
   inspectorOpen: boolean;
   activeModal: ModalName;
+  modalIntent: string;
   replyTo: MessageView | null;
   directedTargetLeaf: string;
   allowPlaintextDM: boolean;
   presenceMode: string;
   bannedNotice: boolean;
-  toast: string | null;
-  toastKind: "info" | "error";
+  notices: AppNotice[];
   error: string | null;
 }
 
@@ -360,13 +383,62 @@ async function apiJSON<T>(url: string, init?: RequestInit): Promise<T> {
   return (data ?? ({} as T)) as T;
 }
 
+const MAX_VISIBLE_NOTICES = 3;
+const NOTICE_AUTO_MS = 3500;
+const STATE_SYNC_DEBOUNCE_MS = 300;
+
+function classifyClientError(err: unknown, locale: Locale): { message: string; detail?: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  const lower = raw.toLowerCase();
+  const isZh = locale === "zh-CN";
+  if (lower.includes("failed to fetch") || lower.includes("networkerror") || lower.includes("load failed")) {
+    return {
+      message: isZh ? "无法连接到电台服务器，请确认服务正在运行或检查网络地址。" : "Cannot reach the Station Server. Check that it is running and reachable.",
+      detail: raw,
+    };
+  }
+  if (lower.includes("unauthorized") || lower.includes("http 401")) {
+    return {
+      message: isZh ? "未授权或会话已过期，请重新登录电台服务器。" : "Unauthorized or session expired. Please sign in to the Station Server again.",
+      detail: raw,
+    };
+  }
+  if (lower.includes("forbidden") || lower.includes("http 403")) {
+    return {
+      message: isZh ? "当前账号或呼号没有执行此操作的权限。" : "This account or callsign does not have permission for this action.",
+      detail: raw,
+    };
+  }
+  if (lower.includes("not found") || lower.includes("http 404")) {
+    return {
+      message: isZh ? "未找到目标频道、对象或记录。" : "Target channel, object, or record was not found.",
+      detail: raw,
+    };
+  }
+  if (lower.includes("conflict") || lower.includes("already") || lower.includes("http 409")) {
+    return {
+      message: isZh ? "操作冲突或对象已存在。" : "Action conflicts with existing state.",
+      detail: raw,
+    };
+  }
+  if (lower.includes("rate") || lower.includes("http 429")) {
+    return {
+      message: isZh ? "请求过于频繁，请稍后再试。" : "Too many requests. Please try again shortly.",
+      detail: raw,
+    };
+  }
+  return { message: raw };
+}
+
 class ChatStore {
   private listeners = new Set<Listener>();
   private started = false;
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private stateSyncTimer: number | null = null;
   private reconnectDelay = 800;
-  private toastTimer: number | null = null;
+  private noticeTimers = new Map<number, number>();
+  private nextNoticeId = 1;
   private refreshEpoch = 0;
   private channelScrollMap = new Map<string, number>();
 
@@ -390,6 +462,9 @@ class ChatStore {
       authEnabled: false,
       authenticated: true,
       authToken: getStoredLeafToken(),
+      coreEmbedded: false,
+      currentUser: null,
+      localUsers: [],
       theme,
       locale,
       roots: [],
@@ -400,6 +475,8 @@ class ChatStore {
       membersByChannel: {},
       peerNames: {},
       unreadByChannel: {},
+      unreadMentionsByChannel: {},
+      unreadBroadcasts: 0,
       dms: [],
       contacts: [],
       mutedLeaves: [],
@@ -418,13 +495,13 @@ class ChatStore {
       mobileInDetail: false,
       inspectorOpen: false,
       activeModal: null,
+      modalIntent: "",
       replyTo: null,
       directedTargetLeaf: "",
       allowPlaintextDM: false,
       presenceMode: "online",
       bannedNotice: false,
-      toast: null,
-      toastKind: "info",
+      notices: [],
       error: null,
     };
   }
@@ -450,8 +527,22 @@ class ChatStore {
 
   getSnapshot = (): ChatSnapshot => this.state;
 
+  private syncDocumentTitle() {
+    if (typeof document === "undefined") return;
+    const chatUnread = Object.values(this.state.unreadByChannel).reduce((s, n) => s + n, 0);
+    const total = chatUnread + this.state.unreadBroadcasts + this.state.pendingDMRequests.length;
+    document.title = total > 0 ? `(${total > 99 ? "99+" : total}) Resonare` : "Resonare";
+  }
+
   private emit(patch: Partial<ChatSnapshot>) {
     this.state = { ...this.state, ...patch };
+    if (
+      "unreadByChannel" in patch ||
+      "unreadBroadcasts" in patch ||
+      "pendingDMRequests" in patch
+    ) {
+      this.syncDocumentTitle();
+    }
     for (const fn of this.listeners) {
       fn();
     }
@@ -463,23 +554,61 @@ class ChatStore {
     return resolved;
   }
 
-  showToast = (message: string) => {
-    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
-    this.emit({ toast: message, toastKind: "info", error: null });
-    this.toastTimer = window.setTimeout(() => {
-      this.toastTimer = null;
-      this.emit({ toast: null });
-    }, 3200);
+  dismissNotice = (id: number) => {
+    const timer = this.noticeTimers.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      this.noticeTimers.delete(id);
+    }
+    this.emit({ notices: this.state.notices.filter((n) => n.id !== id) });
   };
 
-  showError = (err: unknown) => {
-    const msg = err instanceof Error ? err.message : String(err);
-    this.emit({ error: msg, toast: msg, toastKind: "error" });
-    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => {
-      this.toastTimer = null;
-      this.emit({ toast: null });
-    }, 4500);
+  pauseNoticeTimer = (id: number) => {
+    const timer = this.noticeTimers.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      this.noticeTimers.delete(id);
+    }
+  };
+
+  resumeNoticeTimer = (id: number) => {
+    const target = this.state.notices.find((n) => n.id === id);
+    if (!target || target.kind === "error" || this.noticeTimers.has(id)) return;
+    const timer = window.setTimeout(() => this.dismissNotice(id), NOTICE_AUTO_MS);
+    this.noticeTimers.set(id, timer);
+  };
+
+  private pushNotice(kind: AppNotice["kind"], message: string, detail?: string, onRetry?: () => void) {
+    const id = this.nextNoticeId++;
+    const item: AppNotice = { id, kind, message, detail, onRetry };
+    const trimmed = [...this.state.notices, item];
+    while (trimmed.length > MAX_VISIBLE_NOTICES) {
+      const removed = trimmed.shift();
+      if (removed) {
+        const t = this.noticeTimers.get(removed.id);
+        if (t !== undefined) {
+          window.clearTimeout(t);
+          this.noticeTimers.delete(removed.id);
+        }
+      }
+    }
+    this.emit({
+      notices: trimmed,
+      error: kind === "error" ? message : this.state.error,
+    });
+    if (kind !== "error") {
+      const timer = window.setTimeout(() => this.dismissNotice(id), NOTICE_AUTO_MS);
+      this.noticeTimers.set(id, timer);
+    }
+  }
+
+  showToast = (message: string) => {
+    this.pushNotice("info", message);
+  };
+
+  showError = (err: unknown, onRetry?: () => void) => {
+    const classified = classifyClientError(err, this.state.locale);
+    this.pushNotice("error", classified.message, classified.detail, onRetry);
   };
 
   toggleTheme = () => {
@@ -505,7 +634,7 @@ class ChatStore {
     this.emit({ locale: next });
   };
 
-  setModal = (modal: ModalName) => this.emit({ activeModal: modal });
+  setModal = (modal: ModalName, intent = "") => this.emit({ activeModal: modal, modalIntent: intent });
   setInspectorOpen = (open: boolean) => this.emit({ inspectorOpen: open });
   setActiveTab = (tab: AppTab) => {
     const patch: Partial<ChatSnapshot> = {
@@ -515,12 +644,20 @@ class ChatStore {
       replyTo: null,
       directedTargetLeaf: "",
     };
+    if (tab === "moments" && this.state.unreadBroadcasts > 0) {
+      patch.unreadBroadcasts = 0;
+    }
     if (tab === "chats" && this.state.activeServerId && this.state.activeChannelId && !isNarrowViewport()) {
       const ch = this.state.channels.find((c) => c.serverId === this.state.activeServerId && c.channelId === this.state.activeChannelId);
       if (ch && ch.kind !== "personal") {
         const key = channelKey(this.state.activeServerId, this.state.activeChannelId);
         if (this.state.unreadByChannel[key]) {
           patch.unreadByChannel = { ...this.state.unreadByChannel, [key]: 0 };
+        }
+        if (this.state.unreadMentionsByChannel[key]) {
+          const nextM = { ...this.state.unreadMentionsByChannel };
+          delete nextM[key];
+          patch.unreadMentionsByChannel = nextM;
         }
       }
     }
@@ -540,15 +677,30 @@ class ChatStore {
   bootstrap = async () => {
     this.emit({ loading: true });
     try {
-      const auth = await apiJSON<{ enabled: boolean; authenticated: boolean }>("/api/auth/status").catch(() => ({
+      const auth = await apiJSON<{
+        enabled: boolean;
+        authenticated: boolean;
+        embedded?: boolean;
+        user?: LocalUserView | null;
+      }>("/api/auth/status").catch(() => ({
         enabled: false,
         authenticated: true,
+        embedded: false,
+        user: null,
       }));
-      this.emit({ authEnabled: auth.enabled, authenticated: auth.authenticated });
+      this.emit({
+        authEnabled: auth.enabled,
+        authenticated: auth.authenticated,
+        coreEmbedded: Boolean(auth.embedded),
+        currentUser: auth.user ?? null,
+      });
       if (auth.enabled && !auth.authenticated) {
         return;
       }
       await this.refreshAll();
+      if (auth.enabled && auth.user?.role === "admin") {
+        await this.refreshLocalUsers();
+      }
     } catch (err) {
       this.showError(err);
     } finally {
@@ -560,13 +712,72 @@ class ChatStore {
   };
 
   login = async (username: string, password: string) => {
-    const sess = await apiJSON<{ token: string }>("/api/auth/login", {
+    const sess = await apiJSON<{ token: string; user: LocalUserView }>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ username, password }),
     });
     sessionStorage.setItem(LEAF_TOKEN_KEY, sess.token);
-    this.emit({ authToken: sess.token, authenticated: true });
+    this.emit({ authToken: sess.token, authenticated: true, currentUser: sess.user ?? null });
     await this.refreshAll();
+    if (sess.user?.role === "admin") {
+      await this.refreshLocalUsers();
+    }
+    this.connectWS();
+  };
+
+  setupStationAuth = async (username: string, password: string) => {
+    const sess = await apiJSON<{ token: string; user: LocalUserView }>("/api/auth/setup", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    sessionStorage.setItem(LEAF_TOKEN_KEY, sess.token);
+    this.emit({
+      authEnabled: true,
+      authenticated: true,
+      authToken: sess.token,
+      currentUser: sess.user ?? null,
+    });
+    await this.refreshAll();
+    await this.refreshLocalUsers();
+    this.connectWS();
+  };
+
+  refreshLocalUsers = async () => {
+    if (!this.state.authEnabled || this.state.currentUser?.role !== "admin") return;
+    const users = await apiJSON<LocalUserView[]>("/api/auth/users").catch(() => this.state.localUsers);
+    this.emit({ localUsers: users ?? [] });
+  };
+
+  createLocalUser = async (username: string, password: string, role: string, allowedRoots: string[]) => {
+    await apiJSON("/api/auth/users", {
+      method: "POST",
+      body: JSON.stringify({ username, password, role, allowedRoots }),
+    });
+    await this.refreshLocalUsers();
+  };
+
+  updateLocalUser = async (username: string, role: string, allowedRoots: string[]) => {
+    await apiJSON(`/api/auth/users/${encodeURIComponent(username)}`, {
+      method: "PUT",
+      body: JSON.stringify({ role, allowedRoots }),
+    });
+    await this.refreshLocalUsers();
+  };
+
+  deleteLocalUser = async (username: string) => {
+    await apiJSON(`/api/auth/users/${encodeURIComponent(username)}`, {
+      method: "DELETE",
+    });
+    await this.refreshLocalUsers();
+  };
+
+  changeLocalPassword = async (oldPassword: string, newPassword: string) => {
+    const sess = await apiJSON<{ token: string; user: LocalUserView }>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ oldPassword, newPassword }),
+    });
+    sessionStorage.setItem(LEAF_TOKEN_KEY, sess.token);
+    this.emit({ authToken: sess.token, currentUser: sess.user ?? this.state.currentUser });
     this.connectWS();
   };
 
@@ -588,9 +799,19 @@ class ChatStore {
     this.clearPendingAttachments();
     this.channelScrollMap.clear();
     const resolvedStyle = this.applyStyles(BUILTIN_STYLE_PACKS, {}, this.state.theme);
+    if (this.stateSyncTimer !== null) {
+      window.clearTimeout(this.stateSyncTimer);
+      this.stateSyncTimer = null;
+    }
+    for (const timer of this.noticeTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    this.noticeTimers.clear();
     this.emit({
       authToken: "",
       authenticated: false,
+      currentUser: null,
+      localUsers: [],
       wsOpen: false,
       roots: [],
       leaves: [],
@@ -600,6 +821,8 @@ class ChatStore {
       membersByChannel: {},
       peerNames: {},
       unreadByChannel: {},
+      unreadMentionsByChannel: {},
+      unreadBroadcasts: 0,
       dms: [],
       contacts: [],
       mutedLeaves: [],
@@ -618,10 +841,12 @@ class ChatStore {
       mobileInDetail: false,
       inspectorOpen: false,
       activeModal: null,
+      modalIntent: "",
       replyTo: null,
       directedTargetLeaf: "",
       allowPlaintextDM: false,
       bannedNotice: false,
+      notices: [],
     });
   };
 
@@ -909,6 +1134,16 @@ class ChatStore {
       void this.refreshAll();
       return;
     }
+    if (type === "station.state_changed") {
+      if (this.stateSyncTimer !== null) {
+        window.clearTimeout(this.stateSyncTimer);
+      }
+      this.stateSyncTimer = window.setTimeout(() => {
+        this.stateSyncTimer = null;
+        void this.refreshAll();
+      }, STATE_SYNC_DEBOUNCE_MS);
+      return;
+    }
     if (type === "channel.banned") {
       this.emit({ bannedNotice: true });
       void this.refreshAll();
@@ -930,16 +1165,31 @@ class ChatStore {
       this.state.activeTab === "chats" &&
       this.state.activeServerId === msg.serverId &&
       this.state.activeChannelId === msg.channelId;
-    const nextUnread =
-      !isSelf && !isViewing && !isPersonal
-        ? { ...this.state.unreadByChannel, [key]: (this.state.unreadByChannel[key] ?? 0) + 1 }
-        : this.state.unreadByChannel;
+    let nextBroadcasts = this.state.unreadBroadcasts;
+    let nextUnread = this.state.unreadByChannel;
+    let nextMentions = this.state.unreadMentionsByChannel;
+    if (!isSelf && isPersonal && this.state.activeTab !== "moments") {
+      nextBroadcasts = this.state.unreadBroadcasts + 1;
+    } else if (!isSelf && !isViewing && !isPersonal) {
+      nextUnread = { ...this.state.unreadByChannel, [key]: (this.state.unreadByChannel[key] ?? 0) + 1 };
+      const isWhisperToMe = Boolean(msg.targetLeaf && this.state.leaves.some((l) => l.leafPub === msg.targetLeaf));
+      const isMention = !isWhisperToMe && Boolean(
+        msg.text && this.state.leaves.some((l) => l.displayName && msg.text.includes(`@${l.displayName}`)),
+      );
+      if (isWhisperToMe) {
+        nextMentions = { ...this.state.unreadMentionsByChannel, [key]: "whisper" };
+      } else if (isMention && this.state.unreadMentionsByChannel[key] !== "whisper") {
+        nextMentions = { ...this.state.unreadMentionsByChannel, [key]: "mention" };
+      }
+    }
     this.emit({
       messagesByChannel: {
         ...this.state.messagesByChannel,
         [key]: nextList,
       },
       unreadByChannel: nextUnread,
+      unreadMentionsByChannel: nextMentions,
+      unreadBroadcasts: nextBroadcasts,
       channels: this.state.channels.map((c) =>
         c.serverId === msg.serverId && c.channelId === msg.channelId
           ? { ...c, lastSeq: Math.max(c.lastSeq, msg.channelSeq) }
@@ -1019,6 +1269,8 @@ class ChatStore {
       await this.loadChannelData(serverId, channelId);
       return;
     }
+    const nextMentions = { ...this.state.unreadMentionsByChannel };
+    delete nextMentions[key];
     this.emit({
       activeServerId: serverId,
       activeChannelId: channelId,
@@ -1026,6 +1278,7 @@ class ChatStore {
       activeTab: "chats",
       mobileInDetail: true,
       unreadByChannel: { ...this.state.unreadByChannel, [key]: 0 },
+      unreadMentionsByChannel: nextMentions,
       replyTo: null,
       directedTargetLeaf: "",
       allowPlaintextDM: false,
@@ -1485,6 +1738,44 @@ class ChatStore {
       }),
     });
     await this.loadChannelData(activeServerId, activeChannelId);
+  };
+
+  sendCustomCard = async (cardType: string, data: Record<string, unknown>, fallbackText: string) => {
+    const { activeServerId, activeChannelId, activeLeafPub, channels, directedTargetLeaf } = this.state;
+    if (!activeServerId || !activeChannelId || !activeLeafPub) return;
+    const ch = channels.find((c) => c.serverId === activeServerId && c.channelId === activeChannelId);
+    if (ch && ch.kind === "public") {
+      await this.ensurePublicMember(ch, activeLeafPub);
+    }
+    const sent = await apiJSON<MessageView>("/api/channels/cards", {
+      method: "POST",
+      body: JSON.stringify({
+        serverId: activeServerId,
+        channelId: activeChannelId,
+        senderLeaf: activeLeafPub,
+        targetLeaf: directedTargetLeaf,
+        cardType,
+        data,
+        fallbackText: fallbackText.trim() || cardType,
+      }),
+    });
+    this.appendMessage(sent);
+    if (this.state.activeChannelId === activeChannelId && this.state.directedTargetLeaf === directedTargetLeaf) {
+      this.emit({ directedTargetLeaf: "" });
+    }
+  };
+
+  sendMyContactCard = async () => {
+    const { activeServerId, activeLeafPub, leaves } = this.state;
+    if (!activeServerId || !activeLeafPub) return;
+    const leaf = leaves.find((l) => l.leafPub === activeLeafPub);
+    const card = await this.exportContactCard(activeServerId, activeLeafPub, "");
+    const displayName = leaf?.displayName || activeLeafPub.slice(0, 8);
+    await this.sendCustomCard(
+      "sys.contact_card",
+      { card, displayName, leafPub: activeLeafPub },
+      `${displayName} QSL Card`,
+    );
   };
 
   acceptSyncOffer = async (offerHex: string) => {

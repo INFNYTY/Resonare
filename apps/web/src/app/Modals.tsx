@@ -18,6 +18,9 @@ import { OFFICIAL_PACK_ID } from "../stylepacks/builtins";
 import { isValidCardTemplate } from "../stylepacks/resolver";
 import { SINGULAR_SLOTS, type SingularSlotName, type StylePackManifest } from "../stylepacks/types";
 
+import { CardComposerModal } from "./CardComposerModal";
+import { StationAuthModal } from "./StationAuthModal";
+
 interface ModalsProps {
   snap: ChatSnapshot;
   t: Translator;
@@ -62,6 +65,9 @@ export function Modals({ snap, t }: ModalsProps) {
       >
         <div className="app-sheet-handle" aria-hidden="true" />
         {activeModal === "channel" && <ChannelModal snap={snap} t={t} />}
+        {activeModal === "broadcast" && <BroadcastModal snap={snap} t={t} />}
+        {activeModal === "cards" && <CardComposerModal snap={snap} t={t} />}
+        {activeModal === "station" && <StationAuthModal snap={snap} t={t} />}
         {activeModal === "server" && <ServerModal snap={snap} t={t} />}
         {activeModal === "identity" && <IdentityModal snap={snap} t={t} />}
         {activeModal === "styles" && <StylePackModal snap={snap} t={t} />}
@@ -82,6 +88,125 @@ function ModalHeader({ title, t }: { title: string; t: Translator }) {
   );
 }
 
+function BroadcastModal({ snap, t }: ModalsProps) {
+  const isSubscribe = snap.modalIntent === "subscribe";
+  const [title, setTitle] = useState("");
+  const [address, setAddress] = useState("");
+  const [leafPub, setLeafPub] = useState(snap.activeLeafPub || snap.leaves[0]?.leafPub || "");
+  const [busy, setBusy] = useState(false);
+
+  const activeSrv = snap.servers.find((s) => s.serverId === snap.activeServerId);
+  const availableLeaves = activeSrv
+    ? snap.leaves.filter((l) => l.rootPub === activeSrv.rootPub)
+    : snap.leaves;
+  const effectiveLeaf = availableLeaves.some((l) => l.leafPub === leafPub)
+    ? leafPub
+    : (availableLeaves[0]?.leafPub ?? "");
+
+  const existingBroadcastLeaves = new Set(
+    snap.channels
+      .filter((c) => c.serverId === snap.activeServerId && c.kind === "personal")
+      .map((c) => c.leafPub),
+  );
+
+  const handleCreate = async () => {
+    const cleanTitle = title.trim();
+    if (!cleanTitle || !snap.activeServerId || !effectiveLeaf) return;
+    setBusy(true);
+    try {
+      await chatStore.createChannel(snap.activeServerId, effectiveLeaf, "", "personal", cleanTitle);
+      chatStore.setModal(null);
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubscribe = async () => {
+    if (!address.trim() || !snap.activeServerId || !effectiveLeaf) return;
+    setBusy(true);
+    try {
+      await chatStore.resolveAndJoinChannel(snap.activeServerId, effectiveLeaf, address.trim(), "");
+      chatStore.setModal(null);
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <ModalHeader title={isSubscribe ? t("moments.subscribeTitle") : t("moments.createTitle")} t={t} />
+      {isSubscribe ? (
+        <div className="app-wizard-slide">
+          <p style={{ margin: 0, fontSize: 13, color: "var(--rsr-text-secondary)" }}>{t("moments.subscribeHint")}</p>
+          <div className="app-field">
+            <label className="app-label">{t("channelModal.joinAddress")}</label>
+            <input
+              className="app-input rsr-mono"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder="#bc-xxxxxxxx"
+            />
+          </div>
+          {availableLeaves.length > 1 && (
+            <div className="app-field">
+              <label className="app-label">{t("channelModal.bindCallsign")}</label>
+              <CustomSelect
+                value={effectiveLeaf}
+                options={availableLeaves.map((l) => ({ value: l.leafPub, label: l.displayName, meta: l.label }))}
+                onChange={setLeafPub}
+              />
+            </div>
+          )}
+          <button
+            type="button"
+            className="rsr-btn rsr-btn-accent app-btn-lg"
+            disabled={!address.trim() || !effectiveLeaf || busy}
+            onClick={() => void handleSubscribe()}
+          >
+            {t("moments.subscribeBtn")}
+          </button>
+        </div>
+      ) : (
+        <div className="app-wizard-slide">
+          <div className="app-field">
+            <label className="app-label">{t("channelModal.bindCallsign")}</label>
+            <CustomSelect
+              value={effectiveLeaf}
+              options={availableLeaves.map((l) => ({
+                value: l.leafPub,
+                label: l.displayName,
+                meta: existingBroadcastLeaves.has(l.leafPub) ? t("channelModal.hasBroadcastBadge") : l.label,
+              }))}
+              onChange={setLeafPub}
+            />
+          </div>
+          <div className="app-field">
+            <label className="app-label">{t("channelModal.titleLabel")}</label>
+            <input
+              className="app-input"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={t("channelModal.titlePlaceholderPersonal")}
+            />
+          </div>
+          <button
+            type="button"
+            className="rsr-btn rsr-btn-accent app-btn-lg"
+            disabled={!title.trim() || !effectiveLeaf || busy}
+            onClick={() => void handleCreate()}
+          >
+            {t("common.create")}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 function ChannelModal({ snap, t }: ModalsProps) {
   const [tab, setTab] = useState<"create" | "join">("create");
   const [step, setStep] = useState(0);
@@ -91,6 +216,7 @@ function ChannelModal({ snap, t }: ModalsProps) {
   const [showCustomSlug, setShowCustomSlug] = useState(false);
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState("public");
+  const [bindLeaf, setBindLeaf] = useState(snap.activeLeafPub || snap.leaves[0]?.leafPub || "");
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
   const [createdToken, setCreatedToken] = useState("");
@@ -98,6 +224,21 @@ function ChannelModal({ snap, t }: ModalsProps) {
   const [createdHost, setCreatedHost] = useState("");
   const [busy, setBusy] = useState(false);
   const customSlugPresence = usePresence(showCustomSlug && kind === "public", 160);
+
+  const activeSrv = snap.servers.find((s) => s.serverId === snap.activeServerId);
+  const availableLeaves = activeSrv
+    ? snap.leaves.filter((l) => l.rootPub === activeSrv.rootPub)
+    : snap.leaves;
+  const effectiveLeaf = availableLeaves.some((l) => l.leafPub === bindLeaf)
+    ? bindLeaf
+    : (availableLeaves[0]?.leafPub ?? snap.activeLeafPub);
+
+  const titlePlaceholder =
+    kind === "private"
+      ? t("channelModal.titlePlaceholderPrivate")
+      : kind === "personal"
+        ? t("channelModal.titlePlaceholderPersonal")
+        : t("channelModal.titlePlaceholderPublic");
 
   const goStep = (next: number) => {
     setDir(next > step ? "forward" : "backward");
@@ -113,13 +254,13 @@ function ChannelModal({ snap, t }: ModalsProps) {
 
   const handleCreate = async () => {
     const cleanTitle = title.trim();
-    if (!cleanTitle || !snap.activeServerId || !snap.activeLeafPub) return;
+    if (!cleanTitle || !snap.activeServerId || !effectiveLeaf) return;
     const finalSlug = kind === "public" && slugEdited ? slug.trim() : (kind === "public" ? slugifyTitle(cleanTitle) : "");
     setBusy(true);
     try {
       const res = await chatStore.createChannel(
         snap.activeServerId,
-        snap.activeLeafPub,
+        effectiveLeaf,
         finalSlug,
         kind,
         cleanTitle,
@@ -231,13 +372,23 @@ function ChannelModal({ snap, t }: ModalsProps) {
 
           {step === 1 && (
             <div className="app-wizard-slide">
+              {availableLeaves.length > 1 && (
+                <div className="app-field">
+                  <label className="app-label">{t("channelModal.bindCallsign")}</label>
+                  <CustomSelect
+                    value={effectiveLeaf}
+                    options={availableLeaves.map((l) => ({ value: l.leafPub, label: l.displayName, meta: l.label }))}
+                    onChange={setBindLeaf}
+                  />
+                </div>
+              )}
               <div className="app-field">
                 <label className="app-label">{t("channelModal.titleLabel")}</label>
                 <input
                   className="app-input"
                   value={title}
                   onChange={(e) => handleTitleChange(e.target.value)}
-                  placeholder={t("channelModal.titlePlaceholder")}
+                  placeholder={titlePlaceholder}
                 />
               </div>
               {kind === "public" && (
@@ -484,16 +635,14 @@ function ServerModal({ snap, t }: ModalsProps) {
 
 function IdentityModal({ snap, t }: ModalsProps) {
   const [rootLabel, setRootLabel] = useState("");
+  const [addingForRoot, setAddingForRoot] = useState<string | null>(null);
   const [leafLabel, setLeafLabel] = useState("");
   const [leafName, setLeafName] = useState("");
-  const [leafRoot, setLeafRoot] = useState(snap.roots[0]?.rootPub ?? "");
   const [cardOut, setCardOut] = useState("");
   const [editingLeaf, setEditingLeaf] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
 
-  const effectiveLeafRoot = leafRoot && snap.roots.some((r) => r.rootPub === leafRoot)
-    ? leafRoot
-    : (snap.roots[0]?.rootPub ?? "");
+  const canCreateRoot = !snap.authEnabled || snap.currentUser?.role === "admin";
 
   const handleExportCard = async (leafPub: string) => {
     try {
@@ -521,111 +670,137 @@ function IdentityModal({ snap, t }: ModalsProps) {
     <>
       <ModalHeader title={t("identityModal.title")} t={t} />
 
-      <section className="app-inspector-section">
-        <div className="app-inspector-label">{t("identityModal.roots")}</div>
-        {snap.roots.map((r) => (
-          <div key={r.rootPub} className="app-between" style={{ fontSize: 13 }}>
-            <span>{r.label}</span>
-            <code className="rsr-mono" style={{ color: "var(--rsr-text-muted)" }}>{r.rootPub.slice(0, 16)}</code>
-          </div>
-        ))}
-        <div className="app-row">
-          <input className="app-input" style={{ flex: 1 }} value={rootLabel} onChange={(e) => setRootLabel(e.target.value)} placeholder={t("onboarding.rootPlaceholder")} />
-          <button
-            type="button"
-            className="rsr-btn app-btn-sm"
-            onClick={() => {
-              void chatStore.createRoot(rootLabel.trim() || t("identityModal.defaultRootLabel")).then(() => setRootLabel("")).catch(chatStore.showError);
-            }}
-          >
-            {t("onboarding.createRoot")}
-          </button>
-        </div>
-      </section>
+      {snap.roots.map((r) => {
+        const childLeaves = snap.leaves.filter((l) => l.rootPub === r.rootPub);
+        const isAdding = addingForRoot === r.rootPub;
+        return (
+          <section key={r.rootPub} className="app-inspector-section">
+            <div className="app-between" style={{ flexWrap: "wrap", gap: 6 }}>
+              <div className="app-row" style={{ gap: 8 }}>
+                <IconShield size={16} />
+                <strong style={{ fontSize: 13.5 }}>{r.label}</strong>
+                <code className="rsr-mono" data-tooltip={r.rootPub} style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>
+                  {r.rootPub.slice(0, 12)}
+                </code>
+              </div>
+              <button
+                type="button"
+                className="rsr-btn app-btn-sm"
+                onClick={() => {
+                  setAddingForRoot(isAdding ? null : r.rootPub);
+                  setLeafLabel("");
+                  setLeafName("");
+                }}
+              >
+                {isAdding ? t("common.cancel") : t("onboarding.createLeaf")}
+              </button>
+            </div>
 
-      <section className="app-inspector-section">
-        <div className="app-inspector-label">{t("identityModal.leaves")}</div>
-        {snap.leaves.map((l) => (
-          <div key={l.leafPub} className="app-between" style={{ fontSize: 13, gap: 8, flexWrap: "wrap" }}>
-            <div style={{ minWidth: 0 }}>
-              <strong>{l.displayName}</strong> <span style={{ color: "var(--rsr-text-muted)" }}>({l.label})</span>
-              <div className="rsr-mono" style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>{l.leafPub.slice(0, 18)}</div>
-            </div>
-            <div className="app-row" style={{ gap: 4 }}>
-              {snap.activeServerId && (
-                <>
-                  <button
-                    type="button"
-                    className="rsr-btn app-btn-sm"
-                    onClick={() => {
-                      if (editingLeaf === l.leafPub) {
-                        setEditingLeaf(null);
-                      } else {
-                        setEditingLeaf(l.leafPub);
-                        setEditName(l.displayName);
-                      }
-                    }}
-                  >
-                    {t("identityModal.rename")}
-                  </button>
-                  <button
-                    type="button"
-                    className="rsr-btn app-btn-sm"
-                    onClick={() => void chatStore.registerLeaf(snap.activeServerId, l.leafPub).then(() => chatStore.showToast(t("toast.registered"))).catch(chatStore.showError)}
-                  >
-                    {t("identityModal.register")}
-                  </button>
-                  <button type="button" className="rsr-btn app-btn-sm" onClick={() => void handleExportCard(l.leafPub)}>
-                    {t("identityModal.exportCard")}
-                  </button>
-                </>
-              )}
-            </div>
-            {editingLeaf === l.leafPub && (
-              <div className="app-rename-row">
-                <input
-                  className="app-input"
-                  style={{ flex: 1 }}
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && editName.trim()) void handleRename(l.leafPub);
+            {childLeaves.map((l) => (
+              <div key={l.leafPub} className="app-member-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+                <div className="app-between" style={{ fontSize: 13, gap: 8, flexWrap: "wrap" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <strong>{l.displayName}</strong> <span style={{ color: "var(--rsr-text-muted)" }}>({l.label})</span>
+                    <div className="rsr-mono" data-tooltip={l.leafPub} style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>
+                      {l.leafPub.slice(0, 18)}
+                    </div>
+                  </div>
+                  <div className="app-row" style={{ gap: 4 }}>
+                    {snap.activeServerId && (
+                      <>
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm"
+                          onClick={() => {
+                            if (editingLeaf === l.leafPub) {
+                              setEditingLeaf(null);
+                            } else {
+                              setEditingLeaf(l.leafPub);
+                              setEditName(l.displayName);
+                            }
+                          }}
+                        >
+                          {t("identityModal.rename")}
+                        </button>
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm"
+                          onClick={() => void chatStore.registerLeaf(snap.activeServerId, l.leafPub).then(() => chatStore.showToast(t("toast.registered"))).catch(chatStore.showError)}
+                        >
+                          {t("identityModal.register")}
+                        </button>
+                        <button type="button" className="rsr-btn app-btn-sm" onClick={() => void handleExportCard(l.leafPub)}>
+                          {t("identityModal.exportCard")}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {editingLeaf === l.leafPub && (
+                  <div className="app-rename-row">
+                    <input
+                      className="app-input"
+                      style={{ flex: 1 }}
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && editName.trim()) void handleRename(l.leafPub);
+                      }}
+                    />
+                    <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!editName.trim()} onClick={() => void handleRename(l.leafPub)}>
+                      {t("common.save")}
+                    </button>
+                    <button type="button" className="rsr-btn app-btn-sm" onClick={() => setEditingLeaf(null)}>
+                      {t("common.cancel")}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {isAdding && (
+              <div className="app-disclosure-panel">
+                <div className="app-row app-backup-lan-row">
+                  <input className="app-input" style={{ flex: 1 }} value={leafLabel} onChange={(e) => setLeafLabel(e.target.value)} placeholder={t("onboarding.leafLabelPlaceholder")} />
+                  <input className="app-input" style={{ flex: 1 }} value={leafName} onChange={(e) => setLeafName(e.target.value)} placeholder={t("onboarding.leafDisplayPlaceholder")} />
+                </div>
+                <button
+                  type="button"
+                  className="rsr-btn rsr-btn-accent app-btn-sm"
+                  disabled={!leafName.trim()}
+                  onClick={() => {
+                    void chatStore.createLeaf(r.rootPub, leafLabel.trim() || t("identityModal.defaultLeafLabel"), leafName.trim()).then(() => {
+                      setLeafLabel("");
+                      setLeafName("");
+                      setAddingForRoot(null);
+                    }).catch(chatStore.showError);
                   }}
-                />
-                <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!editName.trim()} onClick={() => void handleRename(l.leafPub)}>
-                  {t("common.save")}
-                </button>
-                <button type="button" className="rsr-btn app-btn-sm" onClick={() => setEditingLeaf(null)}>
-                  {t("common.cancel")}
+                >
+                  {t("common.create")}
                 </button>
               </div>
             )}
+          </section>
+        );
+      })}
+
+      {canCreateRoot && (
+        <section className="app-inspector-section">
+          <div className="app-inspector-label">{t("identityModal.roots")}</div>
+          <div className="app-row">
+            <input className="app-input" style={{ flex: 1 }} value={rootLabel} onChange={(e) => setRootLabel(e.target.value)} placeholder={t("onboarding.rootPlaceholder")} />
+            <button
+              type="button"
+              className="rsr-btn app-btn-sm"
+              onClick={() => {
+                void chatStore.createRoot(rootLabel.trim() || t("identityModal.defaultRootLabel")).then(() => setRootLabel("")).catch(chatStore.showError);
+              }}
+            >
+              {t("onboarding.createRoot")}
+            </button>
           </div>
-        ))}
-        <div className="app-row">
-          <CustomSelect
-            style={{ flex: 1, minWidth: 120 }}
-            value={effectiveLeafRoot}
-            options={snap.roots.map((r) => ({ value: r.rootPub, label: r.label }))}
-            onChange={setLeafRoot}
-          />
-          <input className="app-input" style={{ flex: 1, minWidth: 100 }} value={leafLabel} onChange={(e) => setLeafLabel(e.target.value)} placeholder={t("onboarding.leafLabelPlaceholder")} />
-          <input className="app-input" style={{ flex: 1, minWidth: 100 }} value={leafName} onChange={(e) => setLeafName(e.target.value)} placeholder={t("onboarding.leafDisplayPlaceholder")} />
-          <button
-            type="button"
-            className="rsr-btn rsr-btn-accent app-btn-sm"
-            disabled={!effectiveLeafRoot || !leafName.trim()}
-            onClick={() => {
-              void chatStore.createLeaf(effectiveLeafRoot, leafLabel.trim() || t("identityModal.defaultLeafLabel"), leafName.trim()).then(() => {
-                setLeafLabel("");
-                setLeafName("");
-              }).catch(chatStore.showError);
-            }}
-          >
-            {t("common.create")}
-          </button>
-        </div>
-      </section>
+        </section>
+      )}
 
       {cardOut && (
         <section className="app-inspector-section">
@@ -639,35 +814,19 @@ function IdentityModal({ snap, t }: ModalsProps) {
         </section>
       )}
 
-      {snap.activeServerId && (
+      {snap.mutedLeaves.length > 0 && (
         <section className="app-inspector-section">
-          <div className="app-inspector-label">{t("identityModal.presence")}</div>
-          <div className="app-row">
-            {(["online", "invisible", "offline"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={`rsr-btn app-btn-sm ${snap.presenceMode === mode ? "rsr-btn-accent" : ""}`}
-                onClick={() => void chatStore.setPresence(snap.activeServerId, mode).catch(chatStore.showError)}
-              >
-                {mode === "online" ? t("identityModal.presenceOnline") : mode === "invisible" ? t("identityModal.presenceInvisible") : t("identityModal.presenceOffline")}
+          <div className="app-inspector-label">{t("identityModal.mutes", { count: String(snap.mutedLeaves.length) })}</div>
+          {snap.mutedLeaves.map((pub) => (
+            <div key={pub} className="app-between">
+              <code className="rsr-mono" data-tooltip={pub}>{pub.slice(0, 20)}</code>
+              <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.setMuteLeaf(pub, false)}>
+                {t("inspector.unmuteLeaf")}
               </button>
-            ))}
-          </div>
+            </div>
+          ))}
         </section>
       )}
-
-      <section className="app-inspector-section">
-        <div className="app-inspector-label">{t("identityModal.mutes", { count: String(snap.mutedLeaves.length) })}</div>
-        {snap.mutedLeaves.map((pub) => (
-          <div key={pub} className="app-between">
-            <code className="rsr-mono">{pub.slice(0, 20)}</code>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={() => void chatStore.setMuteLeaf(pub, false)}>
-              {t("inspector.unmuteLeaf")}
-            </button>
-          </div>
-        ))}
-      </section>
     </>
   );
 }

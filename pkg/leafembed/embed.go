@@ -130,6 +130,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		DataDir:    opts.DataDir,
 		MasterKey:  masterKey,
 		Passphrase: opts.Passphrase,
+		Embedded:   true,
 	})
 	crypto.Zeroize(masterKey)
 	if err != nil {

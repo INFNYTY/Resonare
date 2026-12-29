@@ -1016,6 +1016,58 @@ func (s *localStore) deleteLocalSession(ctx context.Context, tokenHash []byte) e
 	return err
 }
 
+func (s *localStore) deleteSessionsByUsername(ctx context.Context, username string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM local_sessions WHERE username = ?`, username)
+	return err
+}
+
+func (s *localStore) countAdminUsers(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM local_users WHERE role = ?`, LocalRoleAdmin).Scan(&n)
+	return n, err
+}
+
+func (s *localStore) updateLocalUser(ctx context.Context, username, role, allowedRootsJSON string) error {
+	res, err := s.db.ExecContext(
+		ctx,
+		`UPDATE local_users SET role = ?, allowed_roots_json = ? WHERE username = ?`,
+		role, allowedRootsJSON, username,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *localStore) updateLocalUserPassword(ctx context.Context, username string, salt, hash []byte) error {
+	res, err := s.db.ExecContext(
+		ctx,
+		`UPDATE local_users SET password_salt = ?, password_hash = ? WHERE username = ?`,
+		salt, hash, username,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *localStore) deleteLocalUser(ctx context.Context, username string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM local_users WHERE username = ?`, username)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *localStore) getLANInstance(ctx context.Context) (LANInstanceRow, error) {
 	var row LANInstanceRow
 	var rawID []byte

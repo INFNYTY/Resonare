@@ -242,6 +242,87 @@ func (s *Service) LogoutToken(ctx context.Context, token string) error {
 	return s.store.deleteLocalSession(ctx, tokHash[:])
 }
 
+func (s *Service) UpdateLocalUser(ctx context.Context, username, role string, allowedRoots []string) error {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return ErrInvalidConfig
+	}
+	existing, err := s.store.getLocalUser(ctx, username)
+	if err != nil {
+		return err
+	}
+	if role != LocalRoleAdmin && role != LocalRoleUser {
+		role = existing.Role
+	}
+	if existing.Role == LocalRoleAdmin && role != LocalRoleAdmin {
+		admins, err := s.store.countAdminUsers(ctx)
+		if err != nil {
+			return err
+		}
+		if admins <= 1 {
+			return ErrConflict
+		}
+	}
+	if allowedRoots == nil {
+		allowedRoots = []string{}
+	}
+	rootsJSON, err := json.Marshal(allowedRoots)
+	if err != nil {
+		return err
+	}
+	return s.store.updateLocalUser(ctx, username, role, string(rootsJSON))
+}
+
+func (s *Service) DeleteLocalUser(ctx context.Context, username string) error {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return ErrInvalidConfig
+	}
+	existing, err := s.store.getLocalUser(ctx, username)
+	if err != nil {
+		return err
+	}
+	if existing.Role == LocalRoleAdmin {
+		admins, err := s.store.countAdminUsers(ctx)
+		if err != nil {
+			return err
+		}
+		if admins <= 1 {
+			return ErrConflict
+		}
+	}
+	return s.store.deleteLocalUser(ctx, username)
+}
+
+func (s *Service) ChangeLocalPassword(ctx context.Context, username, oldPassword, newPassword string) (LocalSessionView, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || oldPassword == "" || newPassword == "" {
+		return LocalSessionView{}, ErrInvalidConfig
+	}
+	u, err := s.store.getLocalUser(ctx, username)
+	if err != nil {
+		return LocalSessionView{}, ErrUnauthorized
+	}
+	derived := crypto.DerivePassphraseKey([]byte(oldPassword), u.PasswordSalt)
+	match := subtle.ConstantTimeCompare(derived, u.PasswordHash) == 1
+	crypto.Zeroize(derived)
+	if !match {
+		return LocalSessionView{}, ErrUnauthorized
+	}
+	salt, err := crypto.RandomBytes(crypto.Argon2SaltSize)
+	if err != nil {
+		return LocalSessionView{}, err
+	}
+	hash := crypto.DerivePassphraseKey([]byte(newPassword), salt)
+	err = s.store.updateLocalUserPassword(ctx, username, salt, append([]byte(nil), hash...))
+	crypto.Zeroize(hash)
+	if err != nil {
+		return LocalSessionView{}, err
+	}
+	_ = s.store.deleteSessionsByUsername(ctx, username)
+	return s.LoginLocalUser(ctx, username, newPassword)
+}
+
 func isAllowedSameOrigin(r *http.Request) bool {
 	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
 		return false

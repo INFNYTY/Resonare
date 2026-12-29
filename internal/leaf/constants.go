@@ -60,6 +60,7 @@ const (
 	EventChannelBan   = "channel.banned"
 	EventAdminAlert   = "channel.admin_alert"
 	EventRetracted    = "message.retracted"
+	EventStateChanged = "station.state_changed"
 
 	PathAPIHealth            = "/api/health"
 	PathAPIWS                = "/api/ws"
@@ -118,6 +119,7 @@ const (
 	PathAPIAuthSetup         = "/api/auth/setup"
 	PathAPIAuthLogin         = "/api/auth/login"
 	PathAPIAuthLogout        = "/api/auth/logout"
+	PathAPIAuthPassword      = "/api/auth/password"
 	PathAPIAuthUsers         = "/api/auth/users"
 	PathAPILANPeers          = "/api/lan/peers"
 	PathAPILANDiscovered     = "/api/lan/discovered"

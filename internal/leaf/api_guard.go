@@ -84,9 +84,41 @@ func (s *Service) allowedServerSet(ctx context.Context, u LocalUserContext) map[
 	return out
 }
 
+func (s *Service) publishStateChanged(scope, serverID, rootPub string) {
+	s.bus.Publish(Event{
+		Type:   EventStateChanged,
+		TimeMs: s.clock().UnixMilli(),
+		Data: map[string]any{
+			"scope":    scope,
+			"serverId": serverID,
+			"rootPub":  strings.ToLower(strings.TrimSpace(rootPub)),
+		},
+	})
+}
+
 func (s *Service) eventAllowedForUser(ctx context.Context, ev Event, u LocalUserContext, hasUser bool) bool {
 	if !hasUser || u.Role == LocalRoleAdmin {
 		return true
+	}
+	if ev.Type == EventStateChanged {
+		m, ok := ev.Data.(map[string]any)
+		if !ok {
+			return false
+		}
+		if scope, _ := m["scope"].(string); scope == "stickers" || scope == "styles" || scope == "contacts" || scope == "mutes" {
+			return true
+		}
+		if rp, _ := m["rootPub"].(string); rp != "" {
+			return u.CanAccessRoot(rp)
+		}
+		if sid, _ := m["serverId"].(string); sid != "" {
+			srv, err := s.store.getServer(ctx, sid)
+			if err != nil {
+				return false
+			}
+			return u.CanAccessRoot(hex.EncodeToString(srv.RootPub))
+		}
+		return false
 	}
 	var srvID string
 	switch d := ev.Data.(type) {

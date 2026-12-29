@@ -163,7 +163,14 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
             <button
               type="button"
               className="rsr-btn app-btn-sm"
-              onClick={() => chatStore.setModal("channel")}
+              onClick={() => chatStore.setModal("broadcast", "subscribe")}
+            >
+              <span>{t("moments.subscribeBtn")}</span>
+            </button>
+            <button
+              type="button"
+              className="rsr-btn app-btn-sm"
+              onClick={() => chatStore.setModal("broadcast", "create")}
             >
               <IconPlus size={14} />
               <span>{t("moments.createOwn")}</span>

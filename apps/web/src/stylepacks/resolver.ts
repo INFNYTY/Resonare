@@ -24,6 +24,7 @@ export interface ResolvedStyleState {
   cssVars: Record<string, string>;
   slotWinners: Record<SingularSlotName, string>;
   cardTemplates: Record<string, DeclarativeCardTemplate>;
+  cardSources: Record<string, { packId: string; packName: string }>;
 }
 
 let lastAppliedKeys: string[] = [];
@@ -144,17 +145,19 @@ export function resolveStylePacks(
   }
 
   const cardTemplates: Record<string, DeclarativeCardTemplate> = {};
+  const cardSources: Record<string, { packId: string; packName: string }> = {};
   const asc = [...enabled].sort((a, b) => a.priority - b.priority || b.packId.localeCompare(a.packId));
   for (const pack of asc) {
     const cards = Array.isArray(pack.manifest.cards) ? pack.manifest.cards : [];
     for (const tpl of cards) {
       if (isValidCardTemplate(tpl)) {
         cardTemplates[tpl.cardType] = tpl;
+        cardSources[tpl.cardType] = { packId: pack.packId, packName: pack.manifest.name };
       }
     }
   }
 
-  return { cssVars, slotWinners, cardTemplates };
+  return { cssVars, slotWinners, cardTemplates, cardSources };
 }
 
 export function applyResolvedVars(cssVars: Record<string, string>) {

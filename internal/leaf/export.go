@@ -495,9 +495,25 @@ func (s *Service) ImportEncryptedBackup(ctx context.Context, data []byte, passph
 		summary.Leaves++
 	}
 
+	serverIDRemap := make(map[string]string)
+	remapServerID := func(id string) string {
+		if mapped, ok := serverIDRemap[id]; ok {
+			return mapped
+		}
+		return id
+	}
 	for _, sv := range payload.Servers {
+		targetID := sv.ServerID
+		if existing, err := s.store.getServer(ctx, targetID); err == nil && len(existing.RootPub) > 0 && !bytes.Equal(existing.RootPub, sv.RootPub) {
+			resolvedID, rErr := s.resolveServerBindingID(ctx, sv.ServerPub, sv.RootPub)
+			if rErr != nil {
+				return summary, rErr
+			}
+			serverIDRemap[sv.ServerID] = resolvedID
+			targetID = resolvedID
+		}
 		if err := s.store.upsertServer(ctx, ServerRow{
-			ServerID:   sv.ServerID,
+			ServerID:   targetID,
 			ServerPub:  sv.ServerPub,
 			HostServer: sv.HostServer,
 			WSURL:      sv.WSURL,
@@ -511,7 +527,7 @@ func (s *Service) ImportEncryptedBackup(ctx context.Context, data []byte, passph
 
 	for _, ch := range payload.Channels {
 		if err := s.store.upsertChannel(ctx, ChannelRow{
-			ServerID:   ch.ServerID,
+			ServerID:   remapServerID(ch.ServerID),
 			ChannelID:  ch.ChannelID,
 			HostServer: ch.HostServer,
 			Slug:       ch.Slug,
@@ -526,8 +542,9 @@ func (s *Service) ImportEncryptedBackup(ctx context.Context, data []byte, passph
 	}
 
 	for _, m := range payload.Messages {
+		sid := remapServerID(m.ServerID)
 		inserted, err := s.store.insertMessageDedup(ctx, MessageRow{
-			ServerID:     m.ServerID,
+			ServerID:     sid,
 			ChannelID:    m.ChannelID,
 			MessageID:    m.MessageID,
 			ChannelSeq:   m.ChannelSeq,
@@ -543,7 +560,7 @@ func (s *Service) ImportEncryptedBackup(ctx context.Context, data []byte, passph
 			return summary, err
 		}
 		if m.Retracted {
-			_ = s.store.markMessageRetracted(ctx, m.ServerID, m.ChannelID, m.MessageID)
+			_ = s.store.markMessageRetracted(ctx, sid, m.ChannelID, m.MessageID)
 		}
 		if inserted {
 			summary.Messages++
@@ -551,15 +568,16 @@ func (s *Service) ImportEncryptedBackup(ctx context.Context, data []byte, passph
 	}
 
 	for _, dm := range payload.DMKeys {
+		sid := remapServerID(dm.ServerID)
 		if dm.State == "destroyed" {
 			_ = s.store.upsertDMKey(ctx, DMKeyRow{
-				ServerID:     dm.ServerID,
+				ServerID:     sid,
 				ChannelID:    dm.ChannelID,
 				PeerLeaf:     dm.PeerLeaf,
 				PeerAgreePub: dm.PeerAgreePub,
 				State:        "destroyed",
 			})
-			_ = s.store.clearDMKeySecret(ctx, dm.ServerID, dm.ChannelID, "destroyed")
+			_ = s.store.clearDMKeySecret(ctx, sid, dm.ChannelID, "destroyed")
 			continue
 		}
 		var sealed []byte
@@ -571,7 +589,7 @@ func (s *Service) ImportEncryptedBackup(ctx context.Context, data []byte, passph
 			}
 		}
 		_ = s.store.upsertDMKey(ctx, DMKeyRow{
-			ServerID:     dm.ServerID,
+			ServerID:     sid,
 			ChannelID:    dm.ChannelID,
 			SealedKey:    sealed,
 			PeerLeaf:     dm.PeerLeaf,
