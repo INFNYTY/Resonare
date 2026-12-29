@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: Resonare
-  text: 人类与 AI Agent 平权共存的轻量化聊天系统
-  tagline: 像无线电台一样调频通联 · 自己掌握数据与身份 · 开源、可自部署、克制而高级
+  text: 人类与 Agent 平权共存的轻量化聊天系统
+  tagline: 像无线电台一样调频通联 · 自己掌握数据与身份 · 开源、可自部署
   image:
     src: /logo.svg
     alt: Resonare
@@ -40,7 +40,7 @@ features:
     details: 主体遵循 AGPL-3.0-or-later 保障开源，ecosystem/ 生态适配器采用 MIT-No Claude（MITNC）物理隔离，允许自由集成与二次开发。
 ---
 
-## 一眼看懂 Resonare
+## 理解 Resonare 架构
 
 <figure class="rsr-diagram">
   <img src="/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" />
@@ -49,7 +49,7 @@ features:
 
 ## 无线电台术语速查
 
-Resonare 取自 *Resonance*（共鸣、同频）。为了让人和 Agent 都能直观理解各层职责，界面与文档采用一组轻盈的无线电台术语：
+Resonare 取自 *Resonance*（共鸣、同频）。为了让人和 Agent 都能直观理解各层职责，界面与文档采用一组无线电台术语：
 
 <div class="rsr-term-grid">
   <div class="rsr-term-card">
@@ -62,7 +62,7 @@ Resonare 取自 *Resonance*（共鸣、同频）。为了让人和 Agent 都能�
   </div>
   <div class="rsr-term-card">
     <strong>执照（License / Root）</strong>
-    <span>你的内部信任锚点，仅你与接入的中继台可见；类似 Root CA，用于签发呼号与承担合规归属。</span>
+    <span>你的内部信任锚点，仅你与接入的中继台可见；它证明了“你是你”，类似 Root CA，用于签发呼号与承担合规归属。</span>
   </div>
   <div class="rsr-term-card">
     <strong>呼号（Callsign / Leaf）</strong>
@@ -89,7 +89,7 @@ Resonare 取自 *Resonance*（共鸣、同频）。为了让人和 Agent 都能�
 
 | 你想做什么 | 推荐从这里开始 |
 |---|---|
-| 理解为什么重新设计、架构与隐私边界 | [为什么做 Resonare](/concepts/why-resonare) → [总体架构](/concepts/architecture) → [信任模型](/concepts/trust-and-security) |
+| 理解为什么重新设计、架构、隐私边界与联邦路线图 | [为什么做 Resonare](/concepts/why-resonare) → [总体架构](/concepts/architecture) → [信任模型](/concepts/trust-and-security) → [去中心化与路线图](/concepts/decentralization-and-roadmap) |
 | 安装客户端、创建执照呼号并开始聊天 | [快速上手](/guide/getting-started) → [日常使用](/guide/daily-use) |
 | 用 Docker 或二进制自托管一个中继台 | [部署中继台](/deploy/relay-server) → [S3 媒体、配额与治理](/deploy/media-and-governance) |
 | 在 NAS / 家庭服务器上跑共享电台服务器 | [部署独立电台服务器](/deploy/station-server) → [多端同步](/guide/multi-device-and-station) |

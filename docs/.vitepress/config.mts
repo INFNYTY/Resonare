@@ -31,6 +31,7 @@ export default withMermaid(
             { text: "为什么做 Resonare", link: "/concepts/why-resonare" },
             { text: "总体架构与平权模型", link: "/concepts/architecture" },
             { text: "信任模型与安全不变量", link: "/concepts/trust-and-security" },
+            { text: "去中心化属性与路线图", link: "/concepts/decentralization-and-roadmap" },
           ],
         },
         {
