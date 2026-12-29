@@ -274,3 +274,117 @@ func TestMultiUserStationServerSameRelayIsolation(t *testing.T) {
 		t.Fatalf("expected both rootA2 and rootB bindings intact, got %+v", allSrvs2)
 	}
 }
+
+func TestBroadcastOwnershipAndUnsubscribe(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "srv.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	localMedia, err := media.NewLocalStore(filepath.Join(t.TempDir(), "media"))
+	if err != nil {
+		t.Fatalf("local media: %v", err)
+	}
+	_, srvPriv, _ := crypto.GenerateSigningKeypair()
+	masterKey, _ := crypto.RandomBytes(crypto.AEADKeySize)
+	srv, err := server.New(server.Config{
+		HostServer:    "bc.local",
+		ServerPrivKey: srvPriv,
+		MasterKey:     masterKey,
+		Store:         st,
+		MediaStore:    localMedia,
+		MediaMode:     "local",
+		Clock:         clock,
+		SweepInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	defer srv.Close()
+
+	srvTS := httptest.NewServer(srv.Handler())
+	defer srvTS.Close()
+	wsURL := "ws" + strings.TrimPrefix(srvTS.URL, "http") + server.PathWS
+	invite, _, err := srv.CreateInvite(ctx, 5, time.Hour, wsURL)
+	if err != nil {
+		t.Fatalf("create invite: %v", err)
+	}
+
+	openNode := func(name string) (*leaf.Service, []byte, leaf.ServerView) {
+		k, _ := crypto.RandomBytes(crypto.AEADKeySize)
+		svc, err := leaf.Open(ctx, leaf.Config{DataDir: t.TempDir(), MasterKey: k, Clock: clock})
+		if err != nil {
+			t.Fatalf("open leaf: %v", err)
+		}
+		rt, _ := svc.CreateRoot(ctx, name)
+		rp, _ := hex.DecodeString(rt.RootPub)
+		lf, _ := svc.CreateLeaf(ctx, rp, "main", name)
+		lp, _ := hex.DecodeString(lf.LeafPub)
+		sv, err := svc.ConnectWithInvite(ctx, rp, invite, wsURL)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		if _, err := svc.RegisterLeafOnServer(ctx, sv.ServerID, lp); err != nil {
+			t.Fatalf("register leaf: %v", err)
+		}
+		return svc, lp, sv
+	}
+
+	alice, aliceLeaf, aliceSrv := openNode("Alice")
+	defer alice.Close()
+	bob, bobLeaf, bobSrv := openNode("Bob")
+	defer bob.Close()
+
+	bc, err := alice.CreateChannel(ctx, aliceSrv.ServerID, aliceLeaf, "", protocol.ChannelKindPersonal, "Alice Radio")
+	if err != nil {
+		t.Fatalf("create personal broadcast: %v", err)
+	}
+	aliceHex := hex.EncodeToString(aliceLeaf)
+	bobHex := hex.EncodeToString(bobLeaf)
+	if hex.EncodeToString(bc.OwnerLeaf) != aliceHex {
+		t.Fatalf("expected create ownerLeaf %s, got %x", aliceHex, bc.OwnerLeaf)
+	}
+
+	aliceChs, err := alice.ListChannels(ctx, aliceSrv.ServerID)
+	if err != nil || len(aliceChs) != 1 || aliceChs[0].OwnerLeaf != aliceHex {
+		t.Fatalf("expected alice channel ownerLeaf %s, got %+v err=%v", aliceHex, aliceChs, err)
+	}
+
+	resolved, err := bob.ResolveChannel(ctx, bobSrv.ServerID, "#"+bc.Slug+"@"+bc.HostServer, "")
+	if err != nil {
+		t.Fatalf("bob resolve broadcast: %v", err)
+	}
+	if hex.EncodeToString(resolved.OwnerLeaf) != aliceHex {
+		t.Fatalf("expected resolved ownerLeaf %s, got %x", aliceHex, resolved.OwnerLeaf)
+	}
+	if _, err := bob.JoinChannel(ctx, bobSrv.ServerID, bobLeaf, resolved, ""); err != nil {
+		t.Fatalf("bob join broadcast: %v", err)
+	}
+	bobChs, err := bob.ListChannels(ctx, bobSrv.ServerID)
+	if err != nil || len(bobChs) != 1 {
+		t.Fatalf("expected bob to have 1 broadcast, got %+v err=%v", bobChs, err)
+	}
+	if bobChs[0].OwnerLeaf != aliceHex || bobChs[0].LeafPub != bobHex {
+		t.Fatalf("expected bob ownerLeaf=%s leafPub=%s, got %+v", aliceHex, bobHex, bobChs[0])
+	}
+
+	if err := bob.LeaveChannel(ctx, bobSrv.ServerID, bc.ChannelID, bobLeaf); err != nil {
+		t.Fatalf("bob unsubscribe broadcast: %v", err)
+	}
+	afterBob, err := bob.ListChannels(ctx, bobSrv.ServerID)
+	if err != nil || len(afterBob) != 0 {
+		t.Fatalf("expected bob broadcast list empty after unsubscribe, got %+v err=%v", afterBob, err)
+	}
+
+	if err := alice.LeaveChannel(ctx, aliceSrv.ServerID, bc.ChannelID, aliceLeaf); err == nil {
+		t.Fatalf("expected owner leaving own broadcast to fail")
+	}
+}

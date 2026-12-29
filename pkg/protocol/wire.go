@@ -124,6 +124,7 @@ type ChannelInfo struct {
 	Slug       string   `cbor:"slug"`
 	Kind       string   `cbor:"kind"`
 	Title      string   `cbor:"title"`
+	OwnerLeaf  []byte   `cbor:"owner,omitempty"`
 	JoinToken  string   `cbor:"tok,omitempty"`
 	NextSeq    uint64   `cbor:"seq"`
 }

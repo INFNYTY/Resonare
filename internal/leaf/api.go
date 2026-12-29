@@ -313,6 +313,7 @@ func (s *Service) Handler() http.Handler {
 			"slug":       info.Slug,
 			"kind":       info.Kind,
 			"title":      info.Title,
+			"ownerLeaf":  hex.EncodeToString(info.OwnerLeaf),
 			"joinToken":  info.JoinToken,
 		})
 	})
@@ -340,6 +341,7 @@ func (s *Service) Handler() http.Handler {
 			"slug":       info.Slug,
 			"kind":       info.Kind,
 			"title":      info.Title,
+			"ownerLeaf":  hex.EncodeToString(info.OwnerLeaf),
 		})
 	})
 	mux.HandleFunc("POST "+PathAPIChannelsJoin, func(w http.ResponseWriter, r *http.Request) {
@@ -351,6 +353,7 @@ func (s *Service) Handler() http.Handler {
 			Slug       string `json:"slug"`
 			Kind       string `json:"kind"`
 			Title      string `json:"title"`
+			OwnerLeaf  string `json:"ownerLeaf"`
 			Token      string `json:"token"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -365,6 +368,10 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		var ownerLeaf []byte
+		if req.OwnerLeaf != "" {
+			ownerLeaf, _ = hex.DecodeString(req.OwnerLeaf)
+		}
 		chID, err := decodeHexID(req.ChannelID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -376,6 +383,7 @@ func (s *Service) Handler() http.Handler {
 			Slug:       req.Slug,
 			Kind:       req.Kind,
 			Title:      req.Title,
+			OwnerLeaf:  ownerLeaf,
 		}, req.Token)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)

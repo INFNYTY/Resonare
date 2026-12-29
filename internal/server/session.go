@@ -768,6 +768,7 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		Slug:       rec.Slug,
 		Kind:       rec.Kind,
 		Title:      rec.Title,
+		OwnerLeaf:  params.CreatorLeaf,
 		JoinToken:  joinToken,
 		NextSeq:    rec.NextSeq,
 	})
@@ -815,12 +816,22 @@ func (st *sessionState) handleChannelResolve(req *protocol.RPCRequest) {
 			return
 		}
 	}
+	var ownerLeaf []byte
+	if members, mErr := st.srv.cfg.Store.ListActiveMembers(st.ctx, ch.ChannelID); mErr == nil {
+		for _, m := range members {
+			if m.Role == protocol.MemberRoleOwner {
+				ownerLeaf = m.LeafPub
+				break
+			}
+		}
+	}
 	st.sendOK(req.ReqID, protocol.ChannelInfo{
 		ChannelID:  ch.ChannelID,
 		HostServer: ch.HostServer,
 		Slug:       ch.Slug,
 		Kind:       ch.Kind,
 		Title:      ch.Title,
+		OwnerLeaf:  ownerLeaf,
 		NextSeq:    ch.NextSeq,
 	})
 }

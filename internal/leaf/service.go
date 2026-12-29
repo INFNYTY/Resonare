@@ -107,6 +107,7 @@ type ChannelView struct {
 	Kind       string `json:"kind"`
 	Title      string `json:"title"`
 	LeafPub    string `json:"leafPub"`
+	OwnerLeaf  string `json:"ownerLeaf,omitempty"`
 	LastSeq    uint64 `json:"lastSeq"`
 }
 
@@ -945,6 +946,7 @@ func (s *Service) CreateChannel(ctx context.Context, serverID string, leafPub []
 		Kind:       info.Kind,
 		Title:      info.Title,
 		LeafPub:    leafPub,
+		OwnerLeaf:  leafPub,
 		LastSeq:    info.NextSeq,
 	})
 	return info, nil
@@ -984,9 +986,15 @@ func (s *Service) JoinChannel(ctx context.Context, serverID string, leafPub []by
 		return 0, err
 	}
 	boundLeaf := leafPub
+	ownerLeaf := info.OwnerLeaf
 	lastSeq := res.JoinedSeq
-	if existing, getErr := s.store.getChannel(ctx, serverID, info.ChannelID); getErr == nil && len(existing.LeafPub) > 0 {
-		boundLeaf = existing.LeafPub
+	if existing, getErr := s.store.getChannel(ctx, serverID, info.ChannelID); getErr == nil {
+		if len(existing.LeafPub) > 0 {
+			boundLeaf = existing.LeafPub
+		}
+		if len(existing.OwnerLeaf) > 0 {
+			ownerLeaf = existing.OwnerLeaf
+		}
 	} else if info.Kind == protocol.ChannelKindPersonal {
 		lastSeq = 0
 	}
@@ -998,6 +1006,7 @@ func (s *Service) JoinChannel(ctx context.Context, serverID string, leafPub []by
 		Kind:       info.Kind,
 		Title:      info.Title,
 		LeafPub:    boundLeaf,
+		OwnerLeaf:  ownerLeaf,
 		LastSeq:    lastSeq,
 	})
 	return res.JoinedSeq, nil
@@ -1138,7 +1147,11 @@ func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [1
 	}
 	_ = s.store.updateChannelSeq(ctx, serverID, channelID, finalAtSeq)
 	memViews := make([]MemberView, 0, len(lastMembers))
+	var syncedOwner []byte
 	for _, m := range lastMembers {
+		if m.Role == protocol.MemberRoleOwner && len(syncedOwner) == 0 {
+			syncedOwner = m.LeafPub
+		}
 		if m.Identity != nil && m.Identity.Inner != nil {
 			var idPayload protocol.LeafIdentityPayload
 			if protocol.UnmarshalCBOR(m.Identity.Inner.Payload, &idPayload) == nil {
@@ -1154,6 +1167,10 @@ func (s *Service) SyncChannel(ctx context.Context, serverID string, channelID [1
 			Role:        m.Role,
 			DisplayName: name,
 		})
+	}
+	if len(syncedOwner) > 0 && len(ch.OwnerLeaf) == 0 {
+		ch.OwnerLeaf = syncedOwner
+		_ = s.store.upsertChannel(ctx, ch)
 	}
 	s.mu.Lock()
 	s.members[memberCacheKey(serverID, channelID)] = memViews
@@ -1221,7 +1238,17 @@ func (s *Service) ListChannels(ctx context.Context, serverID string) ([]ChannelV
 		return nil, err
 	}
 	out := make([]ChannelView, 0, len(rows))
+	s.mu.RLock()
 	for _, ch := range rows {
+		ownerHex := hex.EncodeToString(ch.OwnerLeaf)
+		if ownerHex == "" {
+			for _, m := range s.members[memberCacheKey(ch.ServerID, ch.ChannelID)] {
+				if m.Role == protocol.MemberRoleOwner {
+					ownerHex = m.LeafPub
+					break
+				}
+			}
+		}
 		out = append(out, ChannelView{
 			ServerID:   ch.ServerID,
 			ChannelID:  hex.EncodeToString(ch.ChannelID[:]),
@@ -1230,9 +1257,11 @@ func (s *Service) ListChannels(ctx context.Context, serverID string) ([]ChannelV
 			Kind:       ch.Kind,
 			Title:      ch.Title,
 			LeafPub:    hex.EncodeToString(ch.LeafPub),
+			OwnerLeaf:  ownerHex,
 			LastSeq:    ch.LastSeq,
 		})
 	}
+	s.mu.RUnlock()
 	return out, nil
 }
 

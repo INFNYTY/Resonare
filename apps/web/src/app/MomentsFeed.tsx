@@ -5,7 +5,15 @@ import { Lightbox } from "../components/Lightbox";
 import { MarkdownText } from "../components/MarkdownText";
 import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
-import { channelKey, chatStore, type ChannelView, type ChatSnapshot, type MessageView } from "../store/chatStore";
+import {
+  channelKey,
+  chatStore,
+  isOwnPersonalChannel,
+  resolveChannelOwner,
+  type ChannelView,
+  type ChatSnapshot,
+  type MessageView,
+} from "../store/chatStore";
 
 interface MomentsFeedProps {
   snap: ChatSnapshot;
@@ -37,7 +45,26 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
     ? [singleChannel]
     : snap.channels.filter((c) => c.serverId === snap.activeServerId && c.kind === "personal");
 
-  const ownFeeds = personalChannels.filter((c) => myLeafSet.has(c.leafPub));
+  const ownFeeds = personalChannels.filter((c) => isOwnPersonalChannel(c, myLeafSet, snap.membersByChannel));
+  const subscribedFeeds = personalChannels.filter((c) => !isOwnPersonalChannel(c, myLeafSet, snap.membersByChannel));
+  const [filterId, setFilterId] = useState<string>("all");
+  const effectiveFilter =
+    filterId === "all" ||
+    (filterId === "mine" && ownFeeds.length > 0) ||
+    personalChannels.some((c) => c.channelId === filterId)
+      ? filterId
+      : "all";
+  const visibleChannels =
+    effectiveFilter === "all"
+      ? personalChannels
+      : effectiveFilter === "mine"
+        ? ownFeeds
+        : personalChannels.filter((c) => c.channelId === effectiveFilter);
+  const selectedSubscribed =
+    effectiveFilter !== "all" && effectiveFilter !== "mine"
+      ? subscribedFeeds.find((c) => c.channelId === effectiveFilter)
+      : undefined;
+
   const [postFeedId, setPostFeedId] = useState(ownFeeds[0]?.channelId ?? "");
   const effectivePostFeed = ownFeeds.find((c) => c.channelId === postFeedId) ?? ownFeeds[0];
   const composerPresence = usePresence(composerOpen && Boolean(effectivePostFeed), 170);
@@ -60,7 +87,7 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
   }
 
   const entries: MomentEntry[] = [];
-  for (const ch of personalChannels) {
+  for (const ch of visibleChannels) {
     const list = snap.messagesByChannel[channelKey(ch.serverId, ch.channelId)] ?? [];
     const byReply = new Map<string, MessageView[]>();
     const roots: MessageView[] = [];
@@ -130,7 +157,7 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
         entry.channel.channelId,
         entry.post.messageId,
         text,
-        effectivePostFeed?.leafPub || snap.activeLeafPub,
+        entry.channel.leafPub || effectivePostFeed?.leafPub || snap.activeLeafPub,
       );
     } catch (err) {
       setCommentDrafts((prev) => ({ ...prev, [entry.post.messageId]: text }));
@@ -146,35 +173,35 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
             <h2 className="moments-heading">{singleChannel ? singleChannel.title || singleChannel.slug : t("moments.title")}</h2>
             <p className="moments-sub">{t("moments.subtitle")}</p>
           </div>
-          <div className="app-row" style={{ gap: 6 }}>
-            {effectivePostFeed && (
+          <div className="app-row" style={{ gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+            {!singleChannel && personalChannels.length > 0 && (
               <button
                 type="button"
                 className="rsr-btn app-btn-sm"
-                onClick={() => {
-                  const freq = `#${effectivePostFeed.slug}@${effectivePostFeed.hostServer}`;
-                  void navigator.clipboard?.writeText(freq);
-                  chatStore.showToast(t("common.copied"));
-                }}
+                onClick={() => chatStore.setModal("broadcast", "manage")}
               >
-                {t("moments.copyFreq")}
+                {t("moments.manageBtn")} ({personalChannels.length})
               </button>
             )}
-            <button
-              type="button"
-              className="rsr-btn app-btn-sm"
-              onClick={() => chatStore.setModal("broadcast", "subscribe")}
-            >
-              <span>{t("moments.subscribeBtn")}</span>
-            </button>
-            <button
-              type="button"
-              className="rsr-btn app-btn-sm"
-              onClick={() => chatStore.setModal("broadcast", "create")}
-            >
-              <IconPlus size={14} />
-              <span>{t("moments.createOwn")}</span>
-            </button>
+            {!singleChannel && (
+              <>
+                <button
+                  type="button"
+                  className="rsr-btn app-btn-sm"
+                  onClick={() => chatStore.setModal("broadcast", "subscribe")}
+                >
+                  <span>{t("moments.subscribeBtn")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="rsr-btn app-btn-sm"
+                  onClick={() => chatStore.setModal("broadcast", "create")}
+                >
+                  <IconPlus size={14} />
+                  <span>{t("moments.createOwn")}</span>
+                </button>
+              </>
+            )}
             {effectivePostFeed && (
               <button
                 type="button"
@@ -188,10 +215,101 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
           </div>
         </div>
 
+        {!singleChannel && personalChannels.length > 0 && (
+          <div className="moments-filter-row">
+            <button
+              type="button"
+              className={`app-filter-pill ${effectiveFilter === "all" ? "app-filter-pill-active" : ""}`}
+              onClick={() => setFilterId("all")}
+            >
+              {t("moments.filterAll")} ({personalChannels.length})
+            </button>
+            {ownFeeds.length > 0 && (
+              <button
+                type="button"
+                className={`app-filter-pill ${effectiveFilter === "mine" ? "app-filter-pill-active" : ""}`}
+                onClick={() => setFilterId("mine")}
+              >
+                {t("moments.filterMine")} ({ownFeeds.length})
+              </button>
+            )}
+            {personalChannels.map((ch) => (
+              <button
+                key={ch.channelId}
+                type="button"
+                className={`app-filter-pill ${effectiveFilter === ch.channelId ? "app-filter-pill-active" : ""}`}
+                onClick={() => setFilterId(ch.channelId)}
+              >
+                {ch.title || `#${ch.slug}`}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {selectedSubscribed && (
+          <div className="moments-sub-bar">
+            <div className="moments-manage-meta">
+              <div className="moments-manage-title">{selectedSubscribed.title || selectedSubscribed.slug}</div>
+              <div className="moments-manage-sub">
+                {resolveChannelOwner(selectedSubscribed, snap.membersByChannel) && (
+                  <span className="rsr-badge">
+                    {t("moments.ownerLabel", { name: leafName(resolveChannelOwner(selectedSubscribed, snap.membersByChannel)) })}
+                  </span>
+                )}
+                <span className="rsr-mono">#{selectedSubscribed.slug}@{selectedSubscribed.hostServer}</span>
+              </div>
+            </div>
+            <div className="app-row" style={{ gap: 6, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="rsr-btn app-btn-sm"
+                onClick={() => {
+                  const freq = `#${selectedSubscribed.slug}@${selectedSubscribed.hostServer}`;
+                  void navigator.clipboard?.writeText(freq);
+                  chatStore.showToast(t("common.copied"));
+                }}
+              >
+                {t("moments.copyFreq")}
+              </button>
+              <button
+                type="button"
+                className="rsr-btn app-btn-sm"
+                onClick={() =>
+                  void chatStore
+                    .syncChannel(selectedSubscribed.serverId, selectedSubscribed.channelId)
+                    .then(() => chatStore.showToast(t("moments.synced")))
+                    .catch(chatStore.showError)
+                }
+              >
+                {t("common.refresh")}
+              </button>
+              <button
+                type="button"
+                className="rsr-btn app-btn-danger app-btn-sm"
+                onClick={() =>
+                  void chatStore
+                    .leaveChannel(selectedSubscribed.serverId, selectedSubscribed.channelId, selectedSubscribed.leafPub)
+                    .then(() => {
+                      setFilterId("all");
+                      chatStore.showToast(t("moments.unsubscribed"));
+                    })
+                    .catch(chatStore.showError)
+                }
+              >
+                {t("moments.unsubscribe")}
+              </button>
+            </div>
+          </div>
+        )}
+
         {composerPresence.mounted && effectivePostFeed && (
           <section className={`moments-composer app-reveal ${composerPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
             <div className="app-between" style={{ gap: 8 }}>
-              <span className="rsr-badge">{t("moments.callsignBadge", { name: leafName(effectivePostFeed.leafPub) })}</span>
+              <span className="rsr-badge">
+                {t("moments.callsignBadge", {
+                  name: leafName(resolveChannelOwner(effectivePostFeed, snap.membersByChannel) || effectivePostFeed.leafPub),
+                })}
+              </span>
             </div>
             <textarea
               className="app-composer-input"

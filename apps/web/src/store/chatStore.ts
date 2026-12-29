@@ -66,7 +66,26 @@ export interface ChannelView {
   kind: string;
   title: string;
   leafPub: string;
+  ownerLeaf?: string;
   lastSeq: number;
+}
+
+export function resolveChannelOwner(
+  ch: ChannelView,
+  membersByChannel: Record<string, MemberView[]>,
+): string {
+  if (ch.ownerLeaf) return ch.ownerLeaf;
+  const members = membersByChannel[channelKey(ch.serverId, ch.channelId)] ?? [];
+  return members.find((m) => m.role === "owner")?.leafPub ?? "";
+}
+
+export function isOwnPersonalChannel(
+  ch: ChannelView,
+  myLeafSet: Set<string>,
+  membersByChannel: Record<string, MemberView[]>,
+): boolean {
+  const owner = resolveChannelOwner(ch, membersByChannel);
+  return owner ? myLeafSet.has(owner) : false;
 }
 
 export interface CardView {
@@ -1522,17 +1541,28 @@ class ChatStore {
   };
 
   createChannel = async (serverId: string, leafPub: string, slug: string, kind: string, title: string) => {
-    const res = await apiJSON<{ channelId: string; hostServer: string; slug: string; joinToken?: string }>("/api/channels", {
+    const res = await apiJSON<{ channelId: string; hostServer: string; slug: string; ownerLeaf?: string; joinToken?: string }>("/api/channels", {
       method: "POST",
       body: JSON.stringify({ serverId, leafPub, slug, kind, title }),
     });
     await this.refreshAll();
-    await this.selectChannel(serverId, res.channelId);
-    await this.syncChannel(serverId, res.channelId).catch(() => undefined);
+    if (kind === "personal") {
+      this.emit({ activeTab: "moments", mobileInDetail: false });
+      await this.syncChannel(serverId, res.channelId).catch(() => undefined);
+    } else {
+      await this.selectChannel(serverId, res.channelId);
+      await this.syncChannel(serverId, res.channelId).catch(() => undefined);
+    }
     return res;
   };
 
-  resolveAndJoinChannel = async (serverId: string, leafPub: string, address: string, token: string) => {
+  resolveAndJoinChannel = async (
+    serverId: string,
+    leafPub: string,
+    address: string,
+    token: string,
+    expectPersonal = false,
+  ) => {
     let cleanAddr = address.trim();
     let cleanToken = token.trim();
     if (!cleanToken && cleanAddr.startsWith("rson://")) {
@@ -1551,10 +1581,14 @@ class ChatStore {
       slug: string;
       kind: string;
       title: string;
+      ownerLeaf?: string;
     }>("/api/channels/resolve", {
       method: "POST",
       body: JSON.stringify({ serverId, address: cleanAddr, token: cleanToken }),
     });
+    if (expectPersonal && info.kind !== "personal") {
+      throw new Error("NOT_PERSONAL_BROADCAST");
+    }
     await apiJSON("/api/channels/join", {
       method: "POST",
       body: JSON.stringify({
@@ -1565,18 +1599,39 @@ class ChatStore {
         slug: info.slug,
         kind: info.kind,
         title: info.title,
+        ownerLeaf: info.ownerLeaf ?? "",
         token: cleanToken,
       }),
     });
     await this.refreshAll();
-    await this.selectChannel(serverId, info.channelId);
-    await this.syncChannel(serverId, info.channelId).catch(() => undefined);
+    if (info.kind === "personal") {
+      this.emit({ activeTab: "moments", mobileInDetail: false });
+      await this.syncChannel(serverId, info.channelId).catch(() => undefined);
+    } else {
+      await this.selectChannel(serverId, info.channelId);
+      await this.syncChannel(serverId, info.channelId).catch(() => undefined);
+    }
   };
 
   leaveChannel = async (serverId: string, channelId: string, leafPub: string) => {
     await apiJSON("/api/channels/leave", {
       method: "POST",
       body: JSON.stringify({ serverId, channelId, leafPub }),
+    });
+    const key = channelKey(serverId, channelId);
+    const nextMsgs = { ...this.state.messagesByChannel };
+    const nextMembers = { ...this.state.membersByChannel };
+    const nextUnread = { ...this.state.unreadByChannel };
+    const nextMentions = { ...this.state.unreadMentionsByChannel };
+    delete nextMsgs[key];
+    delete nextMembers[key];
+    delete nextUnread[key];
+    delete nextMentions[key];
+    this.emit({
+      messagesByChannel: nextMsgs,
+      membersByChannel: nextMembers,
+      unreadByChannel: nextUnread,
+      unreadMentionsByChannel: nextMentions,
     });
     await this.refreshAll();
   };

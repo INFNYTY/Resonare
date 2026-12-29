@@ -7,13 +7,17 @@ import {
   IconClose,
   IconHash,
   IconLock,
-  IconMoments,
   IconShield,
 } from "../components/Icons";
 import { StepDeck } from "../components/StepDeck";
 import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
-import { chatStore, type ChatSnapshot } from "../store/chatStore";
+import {
+  chatStore,
+  isOwnPersonalChannel,
+  resolveChannelOwner,
+  type ChatSnapshot,
+} from "../store/chatStore";
 import { OFFICIAL_PACK_ID } from "../stylepacks/builtins";
 import { isValidCardTemplate } from "../stylepacks/resolver";
 import { SINGULAR_SLOTS, type SingularSlotName, type StylePackManifest } from "../stylepacks/types";
@@ -89,7 +93,13 @@ function ModalHeader({ title, t }: { title: string; t: Translator }) {
 }
 
 function BroadcastModal({ snap, t }: ModalsProps) {
-  const isSubscribe = snap.modalIntent === "subscribe";
+  const initialTab =
+    snap.modalIntent === "create"
+      ? "create"
+      : snap.modalIntent === "subscribe"
+        ? "subscribe"
+        : "manage";
+  const [tab, setTab] = useState<"manage" | "subscribe" | "create">(initialTab);
   const [title, setTitle] = useState("");
   const [address, setAddress] = useState("");
   const [leafPub, setLeafPub] = useState(snap.activeLeafPub || snap.leaves[0]?.leafPub || "");
@@ -103,11 +113,23 @@ function BroadcastModal({ snap, t }: ModalsProps) {
     ? leafPub
     : (availableLeaves[0]?.leafPub ?? "");
 
+  const myLeafSet = new Set(snap.leaves.map((l) => l.leafPub));
+  const personalChannels = snap.channels.filter((c) => c.serverId === snap.activeServerId && c.kind === "personal");
+  const ownFeeds = personalChannels.filter((c) => isOwnPersonalChannel(c, myLeafSet, snap.membersByChannel));
+  const subscribedFeeds = personalChannels.filter((c) => !isOwnPersonalChannel(c, myLeafSet, snap.membersByChannel));
   const existingBroadcastLeaves = new Set(
-    snap.channels
-      .filter((c) => c.serverId === snap.activeServerId && c.kind === "personal")
-      .map((c) => c.leafPub),
+    ownFeeds.map((c) => resolveChannelOwner(c, snap.membersByChannel) || c.leafPub),
   );
+
+  const leafName = (pub: string) => {
+    if (!pub) return "";
+    const local = snap.leaves.find((l) => l.leafPub === pub);
+    if (local) return local.displayName;
+    const contact = snap.contacts.find((c) => c.leafPub === pub);
+    if (contact?.displayName) return contact.displayName;
+    if (snap.peerNames[pub]) return snap.peerNames[pub];
+    return pub.slice(0, 8);
+  };
 
   const handleCreate = async () => {
     const cleanTitle = title.trim();
@@ -127,8 +149,24 @@ function BroadcastModal({ snap, t }: ModalsProps) {
     if (!address.trim() || !snap.activeServerId || !effectiveLeaf) return;
     setBusy(true);
     try {
-      await chatStore.resolveAndJoinChannel(snap.activeServerId, effectiveLeaf, address.trim(), "");
+      await chatStore.resolveAndJoinChannel(snap.activeServerId, effectiveLeaf, address.trim(), "", true);
       chatStore.setModal(null);
+    } catch (err) {
+      if (err instanceof Error && err.message === "NOT_PERSONAL_BROADCAST") {
+        chatStore.showError(t("moments.onlyPersonalAllowed"));
+      } else {
+        chatStore.showError(err);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSync = async (serverId: string, channelId: string) => {
+    setBusy(true);
+    try {
+      await chatStore.syncChannel(serverId, channelId);
+      chatStore.showToast(t("moments.synced"));
     } catch (err) {
       chatStore.showError(err);
     } finally {
@@ -136,10 +174,162 @@ function BroadcastModal({ snap, t }: ModalsProps) {
     }
   };
 
+  const handleUnsubscribe = async (serverId: string, channelId: string, subLeaf: string) => {
+    setBusy(true);
+    try {
+      await chatStore.leaveChannel(serverId, channelId, subLeaf);
+      chatStore.showToast(t("moments.unsubscribed"));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const modalTitle =
+    tab === "subscribe"
+      ? t("moments.subscribeTitle")
+      : tab === "create"
+        ? t("moments.createTitle")
+        : t("moments.manageTitle");
+
   return (
     <>
-      <ModalHeader title={isSubscribe ? t("moments.subscribeTitle") : t("moments.createTitle")} t={t} />
-      {isSubscribe ? (
+      <ModalHeader title={modalTitle} t={t} />
+      <div className="app-segmented">
+        <button
+          type="button"
+          className={`app-seg-btn ${tab === "manage" ? "app-seg-btn-active" : ""}`}
+          onClick={() => setTab("manage")}
+        >
+          {t("moments.tabManage")}
+        </button>
+        <button
+          type="button"
+          className={`app-seg-btn ${tab === "subscribe" ? "app-seg-btn-active" : ""}`}
+          onClick={() => setTab("subscribe")}
+        >
+          {t("moments.tabSubscribe")}
+        </button>
+        <button
+          type="button"
+          className={`app-seg-btn ${tab === "create" ? "app-seg-btn-active" : ""}`}
+          onClick={() => setTab("create")}
+        >
+          {t("moments.tabCreate")}
+        </button>
+      </div>
+
+      {tab === "manage" && (
+        <div className="app-wizard-slide">
+          <div className="app-field">
+            <label className="app-label">{t("moments.myBroadcasts")} ({ownFeeds.length})</label>
+            {ownFeeds.length === 0 ? (
+              <div className="app-empty-card" style={{ margin: 0, textAlign: "left" }}>
+                {t("moments.noOwnBroadcasts")}
+              </div>
+            ) : (
+              <div className="moments-manage-list">
+                {ownFeeds.map((ch) => {
+                  const freq = `#${ch.slug}@${ch.hostServer}`;
+                  const ownerPub = resolveChannelOwner(ch, snap.membersByChannel) || ch.leafPub;
+                  return (
+                    <div key={ch.channelId} className="moments-manage-row">
+                      <div className="moments-manage-meta">
+                        <div className="moments-manage-title">{ch.title || ch.slug}</div>
+                        <div className="moments-manage-sub">
+                          <span className="rsr-badge">{t("moments.callsignBadge", { name: leafName(ownerPub) })}</span>
+                          <span className="rsr-mono">{freq}</span>
+                        </div>
+                      </div>
+                      <div className="app-row" style={{ gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(freq);
+                            chatStore.showToast(t("common.copied"));
+                          }}
+                        >
+                          {t("common.copy")}
+                        </button>
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleSync(ch.serverId, ch.channelId)}
+                        >
+                          {t("common.refresh")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="app-field">
+            <label className="app-label">{t("moments.subscribedBroadcasts")} ({subscribedFeeds.length})</label>
+            {subscribedFeeds.length === 0 ? (
+              <div className="app-empty-card" style={{ margin: 0, textAlign: "left" }}>
+                {t("moments.noSubscribedBroadcasts")}
+              </div>
+            ) : (
+              <div className="moments-manage-list">
+                {subscribedFeeds.map((ch) => {
+                  const freq = `#${ch.slug}@${ch.hostServer}`;
+                  const ownerPub = resolveChannelOwner(ch, snap.membersByChannel);
+                  return (
+                    <div key={ch.channelId} className="moments-manage-row">
+                      <div className="moments-manage-meta">
+                        <div className="moments-manage-title">{ch.title || ch.slug}</div>
+                        <div className="moments-manage-sub">
+                          {ownerPub && (
+                            <span className="rsr-badge">{t("moments.ownerLabel", { name: leafName(ownerPub) })}</span>
+                          )}
+                          <span>{t("moments.subLeafLabel", { name: leafName(ch.leafPub) })}</span>
+                          <span className="rsr-mono">{freq}</span>
+                        </div>
+                      </div>
+                      <div className="app-row" style={{ gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(freq);
+                            chatStore.showToast(t("common.copied"));
+                          }}
+                        >
+                          {t("common.copy")}
+                        </button>
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleSync(ch.serverId, ch.channelId)}
+                        >
+                          {t("common.refresh")}
+                        </button>
+                        <button
+                          type="button"
+                          className="rsr-btn app-btn-danger app-btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleUnsubscribe(ch.serverId, ch.channelId, ch.leafPub)}
+                        >
+                          {t("moments.unsubscribe")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "subscribe" && (
         <div className="app-wizard-slide">
           <p style={{ margin: 0, fontSize: 13, color: "var(--rsr-text-secondary)" }}>{t("moments.subscribeHint")}</p>
           <div className="app-field">
@@ -170,7 +360,9 @@ function BroadcastModal({ snap, t }: ModalsProps) {
             {t("moments.subscribeBtn")}
           </button>
         </div>
-      ) : (
+      )}
+
+      {tab === "create" && (
         <div className="app-wizard-slide">
           <div className="app-field">
             <label className="app-label">{t("channelModal.bindCallsign")}</label>
@@ -236,9 +428,7 @@ function ChannelModal({ snap, t }: ModalsProps) {
   const titlePlaceholder =
     kind === "private"
       ? t("channelModal.titlePlaceholderPrivate")
-      : kind === "personal"
-        ? t("channelModal.titlePlaceholderPersonal")
-        : t("channelModal.titlePlaceholderPublic");
+      : t("channelModal.titlePlaceholderPublic");
 
   const goStep = (next: number) => {
     setDir(next > step ? "forward" : "backward");
@@ -304,12 +494,6 @@ function ChannelModal({ snap, t }: ModalsProps) {
       title: t("channelModal.kindPrivate"),
       desc: t("channelModal.kindPrivateDesc"),
       icon: <IconLock size={18} />,
-    },
-    {
-      value: "personal",
-      title: t("channelModal.kindPersonal"),
-      desc: t("channelModal.kindPersonalDesc"),
-      icon: <IconMoments size={18} />,
     },
   ];
 

@@ -42,6 +42,7 @@ type ChannelRow struct {
 	Kind       string
 	Title      string
 	LeafPub    []byte
+	OwnerLeaf  []byte
 	LastSeq    uint64
 	SyncedSeq  uint64
 }
@@ -141,6 +142,7 @@ func (s *localStore) migrate(ctx context.Context) error {
 			kind TEXT NOT NULL,
 			title TEXT NOT NULL,
 			leaf_pub BLOB NOT NULL REFERENCES leaf_identities(leaf_pub),
+			owner_leaf BLOB,
 			last_seq INTEGER NOT NULL DEFAULT 0,
 			synced_seq INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (server_id, channel_id)
@@ -254,8 +256,39 @@ func (s *localStore) migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE channels ADD COLUMN synced_seq INTEGER NOT NULL DEFAULT 0`)
+	if err := s.ensureColumn(ctx, "channels", "synced_seq", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "channels", "owner_leaf", "BLOB"); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (s *localStore) ensureColumn(ctx context.Context, table, column, spec string) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+spec)
+	return err
 }
 
 func (s *localStore) getVaultMeta(ctx context.Context) ([]byte, []byte, error) {
@@ -420,19 +453,24 @@ func (s *localStore) listServers(ctx context.Context) ([]ServerRow, error) {
 }
 
 func (s *localStore) upsertChannel(ctx context.Context, ch ChannelRow) error {
+	var ownerVal any
+	if len(ch.OwnerLeaf) > 0 {
+		ownerVal = ch.OwnerLeaf
+	}
 	_, err := s.db.ExecContext(
 		ctx,
-		`INSERT INTO channels (server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq, synced_seq)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO channels (server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, last_seq, synced_seq)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (server_id, channel_id) DO UPDATE SET
 		   host_server = EXCLUDED.host_server,
 		   slug = EXCLUDED.slug,
 		   kind = EXCLUDED.kind,
 		   title = EXCLUDED.title,
 		   leaf_pub = EXCLUDED.leaf_pub,
+		   owner_leaf = CASE WHEN EXCLUDED.owner_leaf IS NOT NULL AND length(EXCLUDED.owner_leaf) > 0 THEN EXCLUDED.owner_leaf ELSE channels.owner_leaf END,
 		   last_seq = MAX(channels.last_seq, EXCLUDED.last_seq),
 		   synced_seq = MAX(channels.synced_seq, EXCLUDED.synced_seq)`,
-		ch.ServerID, ch.ChannelID[:], ch.HostServer, ch.Slug, ch.Kind, ch.Title, ch.LeafPub, int64(ch.LastSeq), int64(ch.SyncedSeq),
+		ch.ServerID, ch.ChannelID[:], ch.HostServer, ch.Slug, ch.Kind, ch.Title, ch.LeafPub, ownerVal, int64(ch.LastSeq), int64(ch.SyncedSeq),
 	)
 	return err
 }
@@ -443,10 +481,10 @@ func (s *localStore) getChannel(ctx context.Context, serverID string, channelID 
 	var lastSeq, syncedSeq int64
 	err := s.db.QueryRowContext(
 		ctx,
-		`SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq, synced_seq
+		`SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, last_seq, synced_seq
 		 FROM channels WHERE server_id = ? AND channel_id = ?`,
 		serverID, channelID[:],
-	).Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &lastSeq, &syncedSeq)
+	).Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &ch.OwnerLeaf, &lastSeq, &syncedSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ch, ErrNotFound
 	}
@@ -460,9 +498,9 @@ func (s *localStore) listChannels(ctx context.Context, serverID string) ([]Chann
 	var rows *sql.Rows
 	var err error
 	if serverID == "" {
-		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq, synced_seq FROM channels ORDER BY slug ASC`)
+		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, last_seq, synced_seq FROM channels ORDER BY slug ASC`)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, last_seq, synced_seq FROM channels WHERE server_id = ? ORDER BY slug ASC`, serverID)
+		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, last_seq, synced_seq FROM channels WHERE server_id = ? ORDER BY slug ASC`, serverID)
 	}
 	if err != nil {
 		return nil, err
@@ -473,7 +511,7 @@ func (s *localStore) listChannels(ctx context.Context, serverID string) ([]Chann
 		var ch ChannelRow
 		var rawID []byte
 		var lastSeq, syncedSeq int64
-		if err := rows.Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &lastSeq, &syncedSeq); err != nil {
+		if err := rows.Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &ch.OwnerLeaf, &lastSeq, &syncedSeq); err != nil {
 			return nil, err
 		}
 		copy(ch.ChannelID[:], rawID)
