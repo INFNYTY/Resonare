@@ -150,7 +150,7 @@ export default withMermaid(
         provider: "local",
       },
       socialLinks: [
-        { icon: "github", link: "https://github.com/INFNYTY/resonare" },
+        { icon: "github", link: "https://github.com/INFNYTY/Resonare" },
       ],
     },
     mermaid: {

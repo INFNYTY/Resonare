@@ -21,7 +21,7 @@ export RESONARE_LEAF_KEY=$(openssl rand -hex 32)
 
 ## 方式二：Docker 运行
 
-参考仓库内的 [deploy/leaf.Containerfile](https://github.com/INFNYTY/resonare/blob/main/deploy/leaf.Containerfile) 与 [deploy/compose.example.yml](https://github.com/INFNYTY/resonare/blob/main/deploy/compose.example.yml)：
+参考仓库内的 [deploy/leaf.Containerfile](https://github.com/INFNYTY/Resonare/blob/main/deploy/leaf.Containerfile) 与 [deploy/compose.example.yml](https://github.com/INFNYTY/Resonare/blob/main/deploy/compose.example.yml)：
 
 ```bash
 docker run -d --name resonare-station \

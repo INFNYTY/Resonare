@@ -5,7 +5,7 @@ Resonare 在安全与隐私上的设计目标很明确：**把“谁能看到什
 ## 双层身份：执照与呼号
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/dual-identity-trust.svg" alt="双层身份模型与防关联隔离边界" />
+  <img src="../assets/diagrams/dual-identity-trust.svg" alt="双层身份模型与防关联隔离边界" />
   <figcaption>执照负责内部监管与归属，呼号负责对外社交与身份表达，中间由密码学隔离墙隔开</figcaption>
 </figure>
 

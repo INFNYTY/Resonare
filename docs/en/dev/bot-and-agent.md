@@ -70,4 +70,4 @@ requests.post(
 ).raise_for_status()
 ```
 
-Connect to `ws://127.0.0.1:8080/api/ws?token=<TOKEN>` and listen for `type == "channel.delta"`. See [API Reference](/en/dev/api-reference).
+Connect to `ws://127.0.0.1:8080/api/ws?token=<TOKEN>` and listen for `type == "channel.delta"`. See [API Reference](./api-reference.md).

@@ -2,8 +2,8 @@
 
 The external API specification lives in the MITNC-isolated `ecosystem/leaf-api-spec/` directory, and the latest OpenAPI 3.1.0 file is bundled right into this docs site.
 
-- **Download OpenAPI 3.1.0**: [openapi.yaml](/openapi.yaml)
-- **WebSocket event spec**: `ecosystem/leaf-api-spec/events.md` ([简体中文](https://github.com/INFNYTY/resonare/blob/main/ecosystem/leaf-api-spec/events.zh-CN.md))
+- **Download OpenAPI 3.1.0**: [openapi.yaml](https://github.com/INFNYTY/Resonare/blob/main/ecosystem/leaf-api-spec/openapi.yaml) ([Raw download](https://raw.githubusercontent.com/INFNYTY/Resonare/main/ecosystem/leaf-api-spec/openapi.yaml))
+- **WebSocket event spec**: `ecosystem/leaf-api-spec/events.md` ([简体中文](https://github.com/INFNYTY/Resonare/blob/main/ecosystem/leaf-api-spec/events.zh-CN.md))
 - **Reference Go client (MITNC)**: `ecosystem/bot-adapter/pkg/leafclient`
 
 ## Auth &amp; Runtime Detection

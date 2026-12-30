@@ -22,7 +22,7 @@ Resonare 默认采用**限次数邀请码**准入机制。向你的中继台管�
 RSON-INVITE-2:pGFra2ludml0ZV9jb2Rl...
 ```
 
-如果你打算自己架设一个中继台，可以先去读 [部署中继台](/deploy/relay-server)。
+如果你打算自己架设一个中继台，可以先去读 [部署中继台](../deploy/relay-server.md)。
 
 ## 第三步：跟随幻灯片引导完成初始化
 
@@ -52,5 +52,5 @@ flowchart LR
 
 ## 下一步
 
-- 探索多呼号切换、轻语、自定义卡片、表情包与个人广播：[日常使用与无线电台交互](/guide/daily-use)
-- 在多台设备之间同步历史或启用多人共享鉴权：[电台服务器与多端同步](/guide/multi-device-and-station)
+- 探索多呼号切换、轻语、自定义卡片、表情包与个人广播：[日常使用与无线电台交互](./daily-use.md)
+- 在多台设备之间同步历史或启用多人共享鉴权：[电台服务器与多端同步](./multi-device-and-station.md)

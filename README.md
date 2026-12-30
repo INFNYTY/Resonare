@@ -44,9 +44,9 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./docs/public/screenshots/desktop-chat-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="./docs/public/screenshots/desktop-chat-light.png" />
-  <img src="./docs/public/screenshots/desktop-chat-light.png" alt="Resonare 桌面端主聊天界面" width="900" />
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/desktop-chat-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/screenshots/desktop-chat-light.png" />
+  <img src="./docs/assets/screenshots/desktop-chat-light.png" alt="Resonare 桌面端主聊天界面" width="900" />
 </picture>
 
 <p><sub>桌面端主聊天界面（随 GitHub 明暗主题自动切换预览）</sub></p>
@@ -96,11 +96,11 @@
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="./docs/public/screenshots/broadcast-feed.png" alt="个人广播动态流" width="100%" /><br />
+      <img src="./docs/assets/screenshots/broadcast-feed.png" alt="个人广播动态流" width="100%" /><br />
       <sub><strong>个人广播动态流</strong> — 集中管理自建广播与已订阅广播</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="./docs/public/screenshots/card-composer.png" alt="可组合声明式消息卡片" width="100%" /><br />
+      <img src="./docs/assets/screenshots/card-composer.png" alt="可组合声明式消息卡片" width="100%" /><br />
       <sub><strong>声明式消息卡片</strong> — 搜索模板、实时预览并按白名单渲染</sub>
     </td>
   </tr>
@@ -112,15 +112,15 @@
   <table>
     <tr>
       <td width="38%" align="center" valign="top">
-        <img src="./docs/public/screenshots/station-auth.png" alt="多人电台鉴权面板" width="100%" /><br />
+        <img src="./docs/assets/screenshots/station-auth.png" alt="多人电台鉴权面板" width="100%" /><br />
         <sub><strong>多人电台鉴权</strong> — 账户与执照访问隔离</sub>
       </td>
       <td width="24%" align="center" valign="top">
-        <img src="./docs/public/screenshots/mobile-chat.png" alt="Android 移动端聊天界面" width="100%" /><br />
+        <img src="./docs/assets/screenshots/mobile-chat.png" alt="Android 移动端聊天界面" width="100%" /><br />
         <sub><strong>移动端界面</strong> — 适配小屏单手操作</sub>
       </td>
       <td width="38%" align="center" valign="top">
-        <img src="./docs/public/screenshots/admin-panel.png" alt="中继台 Web 管理面板" width="100%" /><br />
+        <img src="./docs/assets/screenshots/admin-panel.png" alt="中继台 Web 管理面板" width="100%" /><br />
         <sub><strong>中继台管理面板</strong> — 邀请码、配额与节点策略</sub>
       </td>
     </tr>
@@ -130,17 +130,17 @@
 ## 🏗️ 架构概览
 
 <p align="center">
-  <img src="./docs/public/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" width="880" />
+  <img src="./docs/assets/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" width="880" />
 </p>
 
 <details>
   <summary>展开查看：双层身份信任模型 &amp; 盲搭桥历史同步图解</summary>
   <br />
   <p align="center">
-    <img src="./docs/public/diagrams/dual-identity-trust.svg" alt="双层身份与信任模型" width="820" />
+    <img src="./docs/assets/diagrams/dual-identity-trust.svg" alt="双层身份与信任模型" width="820" />
   </p>
   <p align="center">
-    <img src="./docs/public/diagrams/blind-bridge-sync.svg" alt="盲搭桥历史同步流程" width="820" />
+    <img src="./docs/assets/diagrams/blind-bridge-sync.svg" alt="盲搭桥历史同步流程" width="820" />
   </p>
 </details>
 

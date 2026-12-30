@@ -5,7 +5,7 @@ Resonare aims for **honest clarity on who can see what, what cryptography guaran
 ## Dual-Layer Identity: License &amp; Callsign
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/en/dual-identity-trust.svg" alt="Dual-Layer Identity & Anti-Correlation Boundary" />
+  <img src="../../assets/diagrams/en/dual-identity-trust.svg" alt="Dual-Layer Identity & Anti-Correlation Boundary" />
   <figcaption>Licenses handle internal accountability while Callsigns handle public social presence behind a privacy isolation wall</figcaption>
 </figure>
 

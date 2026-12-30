@@ -84,4 +84,4 @@ requests.post(
 ```
 
 > [!TIP]
-> 在 Python / TypeScript 里接入实时事件流时，只需连接 `ws://127.0.0.1:8080/api/ws?token=<TOKEN>` 并监听 `type == "channel.delta"` 即可。完整事件说明见 [Station Server API 参考](/dev/api-reference)。
+> 在 Python / TypeScript 里接入实时事件流时，只需连接 `ws://127.0.0.1:8080/api/ws?token=<TOKEN>` 并监听 `type == "channel.delta"` 即可。完整事件说明见 [Station Server API 参考](./api-reference.md)。

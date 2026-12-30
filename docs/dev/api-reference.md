@@ -2,8 +2,8 @@
 
 Resonare 的外部接口规范位于 MITNC 隔离区 `ecosystem/leaf-api-spec/`，本文档站已内置最新 OpenAPI 3.1.0 文件供直接下载或导入 Swagger / Postman / Apifox。
 
-- **下载 OpenAPI 3.1.0 规范**：[openapi.yaml](/openapi.yaml)
-- **WebSocket 事件协议源码**：`ecosystem/leaf-api-spec/events.zh-CN.md`（[English](https://github.com/INFNYTY/resonare/blob/main/ecosystem/leaf-api-spec/events.md)）
+- **下载 OpenAPI 3.1.0 规范**：[openapi.yaml](https://github.com/INFNYTY/Resonare/blob/main/ecosystem/leaf-api-spec/openapi.yaml)（[Raw 直链下载](https://raw.githubusercontent.com/INFNYTY/Resonare/main/ecosystem/leaf-api-spec/openapi.yaml)）
+- **WebSocket 事件协议源码**：`ecosystem/leaf-api-spec/events.zh-CN.md`（[English](https://github.com/INFNYTY/Resonare/blob/main/ecosystem/leaf-api-spec/events.md)）
 - **参考 Go 客户端（MITNC）**：`ecosystem/bot-adapter/pkg/leafclient`
 
 ## 鉴权与运行模式

@@ -3,7 +3,7 @@
 Resonare 的外观定制围绕一个简洁原则：**能组合的就叠加，必须唯一的就划清最小边界。**
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/style-pack-slots.svg" alt="可组合样式包槽位与声明式卡片沙箱" />
+  <img src="../assets/diagrams/style-pack-slots.svg" alt="可组合样式包槽位与声明式卡片沙箱" />
   <figcaption>colors / typography / layout 按槽位选定唯一生效者；cards 数组可多包并行启用，声明式白名单渲染</figcaption>
 </figure>
 

@@ -3,7 +3,7 @@
 Operators are first-class citizens in Resonare. Control bandwidth, disk usage, anti-abuse quotas, and compliance policies via environment variables or the embedded **Web Admin Panel (`/admin/`)**.
 
 <figure class="rsr-shot">
-  <img src="/screenshots/admin-panel.png" alt="Resonare Relay Web Admin Panel" />
+  <img src="../../assets/screenshots/admin-panel.png" alt="Resonare Relay Web Admin Panel" />
   <figcaption>Embedded Web Admin Panel: live overview, invites, license audit, compliance policies, and logs</figcaption>
 </figure>
 

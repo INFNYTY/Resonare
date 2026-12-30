@@ -7,7 +7,7 @@ If you remember just one sentence about Resonare's architecture, make it this:
 Most chat apps cram persistent connections, cryptography, and local databases directly into each GUI process, forcing web, desktop, mobile, and bot clients to diverge. Resonare extracts the client backend into a first-class entity called the **Station Server**.
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/en/architecture-overview.svg" alt="Resonare Three-Tier Decoupled Architecture" />
+  <img src="../../assets/diagrams/en/architecture-overview.svg" alt="Resonare Three-Tier Decoupled Architecture" />
   <figcaption>Three-tier decoupling: every UI shell and Bot adapter connects to the Station Server over HTTP + WS JSON</figcaption>
 </figure>
 

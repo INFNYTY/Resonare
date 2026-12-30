@@ -4,7 +4,7 @@
 
 ## 方式一：Docker Compose（推荐）
 
-仓库内已提供开箱即用的清单：[deploy/compose.example.yml](https://github.com/INFNYTY/resonare/blob/main/deploy/compose.example.yml)。
+仓库内已提供开箱即用的清单：[deploy/compose.example.yml](https://github.com/INFNYTY/Resonare/blob/main/deploy/compose.example.yml)。
 
 ### 1. 生成三把独立密钥
 

@@ -3,7 +3,7 @@
 中继台部署者是 Resonare 生态里的一等主体。你完全可以用环境变量或内嵌 **Web 管理面板（`/admin/`）** 精细控制带宽、磁盘、防滥用配额与隐私合规开关。
 
 <figure class="rsr-shot">
-  <img src="/screenshots/admin-panel.png" alt="Resonare 服务端 Web 管理面板" />
+  <img src="../assets/screenshots/admin-panel.png" alt="Resonare 服务端 Web 管理面板" />
   <figcaption>嵌入式 Web 管理面板：统一管理策略开关、执照/呼号配额、邀请码、审计日志与 S3 状态</figcaption>
 </figure>
 

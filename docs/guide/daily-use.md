@@ -7,7 +7,7 @@ Resonare 的主界面遵循**低信息密度、高专注**的 IM 排版，头像
 在底部输入框左侧的**呼号选择器**里，你可以随时切换当前发言使用的呼号——哪怕几个呼号都在同一个群里，群友眼里也是不同的成员在交流。
 
 <figure class="rsr-shot">
-  <img src="/screenshots/desktop-chat-light.png" alt="Resonare 主聊天界面（浅色）" />
+  <img src="../assets/screenshots/desktop-chat-light.png" alt="Resonare 主聊天界面（浅色）" />
   <figcaption>浅色模式下的综合电台大厅：支持 Markdown、引用回复、同群多呼号发言、频道内轻语与声明式卡片</figcaption>
 </figure>
 
@@ -36,7 +36,7 @@ Resonare 的主界面遵循**低信息密度、高专注**的 IM 排版，头像
 - **成员 (N)**：专为大群设计，支持关键字搜索、按 `台主 → 管理员 → 成员` 排序，每页 30 条分页加载。点击任意成员可打开资料卡，快速发起轻语、保存通联卡或调整角色。
 
 <figure class="rsr-shot">
-  <img src="/screenshots/desktop-chat-dark.png" alt="暗色模式与频道安全详情抽屉" />
+  <img src="../assets/screenshots/desktop-chat-dark.png" alt="暗色模式与频道安全详情抽屉" />
   <figcaption>暗色模式：右侧浮层式「频道与安全详情」抽屉，集中呈现安全策略、同步入口与成员预览</figcaption>
 </figure>
 
@@ -49,7 +49,7 @@ Resonare 的主界面遵循**低信息密度、高专注**的 IM 排版，头像
 3. **发送卡片…**：打开可搜索、按样式包筛选的**卡片发送器**。
 
 <figure class="rsr-shot">
-  <img src="/screenshots/card-composer.png" alt="卡片发送器与实时预览" />
+  <img src="../assets/screenshots/card-composer.png" alt="卡片发送器与实时预览" />
   <figcaption>卡片发送器：支持系统内置的历史同步凭证（sys.sync_offer）与任意样式包卡片模板的表单填写及实时预览</figcaption>
 </figure>
 
@@ -66,12 +66,12 @@ Resonare 的主界面遵循**低信息密度、高专注**的 IM 排版，头像
 - **订阅与取消订阅**：点击 **订阅广播** 输入 `#bc-xxxxxxxx` 即可收听与留言；点击 **管理订阅**（或选中某位好友的广播筛选胶囊）即可集中复制频点、立即同步或一键 **取消订阅**。
 
 <figure class="rsr-shot">
-  <img src="/screenshots/broadcast-feed.png" alt="个人广播动态流与筛选胶囊" />
+  <img src="../assets/screenshots/broadcast-feed.png" alt="个人广播动态流与筛选胶囊" />
   <figcaption>个人广播：支持全部 / 我的 / 单频点筛选、专属开台与订阅入口以及行内评论交互</figcaption>
 </figure>
 
 <figure class="rsr-shot">
-  <img src="/screenshots/broadcast-manage.png" alt="广播管理与取消订阅弹窗" />
+  <img src="../assets/screenshots/broadcast-manage.png" alt="广播管理与取消订阅弹窗" />
   <figcaption>广播管理弹窗：清晰区分「我开通的广播」与「已订阅的广播」，支持一键复制频点、同步与取消订阅</figcaption>
 </figure>
 
@@ -80,6 +80,6 @@ Resonare 的主界面遵循**低信息密度、高专注**的 IM 排版，头像
 在手机屏幕或窄窗口下，Resonare 自动切换为移动端单栏浏览与底部导航栏，详情抽屉与弹窗转为底部 Sheet 手势布局。
 
 <figure class="rsr-shot rsr-shot-mobile">
-  <img src="/screenshots/mobile-chat.png" alt="移动端响应式聊天界面" />
+  <img src="../assets/screenshots/mobile-chat.png" alt="移动端响应式聊天界面" />
   <figcaption>移动端 390×844 浅色界面：底部输入区与消息气泡针对单手操作重新排版</figcaption>
 </figure>

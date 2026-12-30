@@ -44,7 +44,7 @@ features:
 ## Understand the Resonare Architecture
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/en/architecture-overview.svg" alt="Resonare Three-Tier Decoupled Architecture" />
+  <img src="../assets/diagrams/en/architecture-overview.svg" alt="Resonare Three-Tier Decoupled Architecture" />
   <figcaption>Clients (Web / Desktop / Android / Bot Adapter) → Station Server (client core) → Relay Server &amp; S3 Storage</figcaption>
 </figure>
 
@@ -82,7 +82,7 @@ Resonare comes from *Resonance*. To keep every layer intuitive for both humans a
 ## Live Interface Preview
 
 <figure class="rsr-shot">
-  <img src="/screenshots/desktop-chat-light.png" alt="Resonare desktop light mode chat view" />
+  <img src="../assets/screenshots/desktop-chat-light.png" alt="Resonare desktop light mode chat view" />
   <figcaption>Desktop light mode: low-density layout, multi-callsign chat, channel whisper, and declarative deploy status card</figcaption>
 </figure>
 
@@ -90,8 +90,8 @@ Resonare comes from *Resonance*. To keep every layer intuitive for both humans a
 
 | What you want to do | Recommended path |
 |---|---|
-| Understand the design, architecture, privacy boundaries &amp; roadmap | [Why Resonare](/en/concepts/why-resonare) → [Architecture](/en/concepts/architecture) → [Trust Model](/en/concepts/trust-and-security) → [Decentralization &amp; Roadmap](/en/concepts/decentralization-and-roadmap) |
-| Install a client, create callsigns, and start chatting | [Quick Start](/en/guide/getting-started) → [Daily Use](/en/guide/daily-use) |
-| Self-host a Relay Server with Docker or a single binary | [Deploy Relay Server](/en/deploy/relay-server) → [S3 Media, Quotas &amp; Governance](/en/deploy/media-and-governance) |
-| Run a shared Station Server on a NAS or home lab | [Deploy Station Server](/en/deploy/station-server) → [Multi-Device Sync](/en/guide/multi-device-and-station) |
-| Build themes, custom cards, or connect AI Agents | [Style Packs](/en/dev/style-packs) · [Bot &amp; AI Agent](/en/dev/bot-and-agent) · [API Reference](/en/dev/api-reference) |
+| Understand the design, architecture, privacy boundaries &amp; roadmap | [Why Resonare](./concepts/why-resonare.md) → [Architecture](./concepts/architecture.md) → [Trust Model](./concepts/trust-and-security.md) → [Decentralization &amp; Roadmap](./concepts/decentralization-and-roadmap.md) |
+| Install a client, create callsigns, and start chatting | [Quick Start](./guide/getting-started.md) → [Daily Use](./guide/daily-use.md) |
+| Self-host a Relay Server with Docker or a single binary | [Deploy Relay Server](./deploy/relay-server.md) → [S3 Media, Quotas &amp; Governance](./deploy/media-and-governance.md) |
+| Run a shared Station Server on a NAS or home lab | [Deploy Station Server](./deploy/station-server.md) → [Multi-Device Sync](./guide/multi-device-and-station.md) |
+| Build themes, custom cards, or connect AI Agents | [Style Packs](./dev/style-packs.md) · [Bot &amp; AI Agent](./dev/bot-and-agent.md) · [API Reference](./dev/api-reference.md) |

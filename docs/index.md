@@ -44,7 +44,7 @@ features:
 ## 理解 Resonare 架构
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" />
+  <img src="./assets/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" />
   <figcaption>终端（Web / 桌面 / Android / Bot 适配器）→ 电台服务器（客户端本体）→ 中继台与 S3 对象存储</figcaption>
 </figure>
 
@@ -82,7 +82,7 @@ Resonare 取自 *Resonance*（共鸣、同频）。为了让人和 Agent 都能�
 ## 真实界面预览
 
 <figure class="rsr-shot">
-  <img src="/screenshots/desktop-chat-light.png" alt="Resonare 桌面端浅色主聊天界面" />
+  <img src="./assets/screenshots/desktop-chat-light.png" alt="Resonare 桌面端浅色主聊天界面" />
   <figcaption>桌面端浅色模式：低信息密度布局、多呼号同群发言、频道内轻语与声明式部署状态卡片</figcaption>
 </figure>
 
@@ -90,8 +90,8 @@ Resonare 取自 *Resonance*（共鸣、同频）。为了让人和 Agent 都能�
 
 | 你想做什么 | 推荐从这里开始 |
 |---|---|
-| 理解为什么重新设计、架构、隐私边界与联邦路线图 | [为什么做 Resonare](/concepts/why-resonare) → [总体架构](/concepts/architecture) → [信任模型](/concepts/trust-and-security) → [去中心化与路线图](/concepts/decentralization-and-roadmap) |
-| 安装客户端、创建执照呼号并开始聊天 | [快速上手](/guide/getting-started) → [日常使用](/guide/daily-use) |
-| 用 Docker 或二进制自托管一个中继台 | [部署中继台](/deploy/relay-server) → [S3 媒体、配额与治理](/deploy/media-and-governance) |
-| 在 NAS / 家庭服务器上跑共享电台服务器 | [部署独立电台服务器](/deploy/station-server) → [多端同步](/guide/multi-device-and-station) |
-| 制作主题皮肤、卡片模板或接入 AI Agent | [样式包开发](/dev/style-packs) · [Bot / AI Agent 接入](/dev/bot-and-agent) · [API 参考](/dev/api-reference) |
+| 理解为什么重新设计、架构、隐私边界与联邦路线图 | [为什么做 Resonare](./concepts/why-resonare.md) → [总体架构](./concepts/architecture.md) → [信任模型](./concepts/trust-and-security.md) → [去中心化与路线图](./concepts/decentralization-and-roadmap.md) |
+| 安装客户端、创建执照呼号并开始聊天 | [快速上手](./guide/getting-started.md) → [日常使用](./guide/daily-use.md) |
+| 用 Docker 或二进制自托管一个中继台 | [部署中继台](./deploy/relay-server.md) → [S3 媒体、配额与治理](./deploy/media-and-governance.md) |
+| 在 NAS / 家庭服务器上跑共享电台服务器 | [部署独立电台服务器](./deploy/station-server.md) → [多端同步](./guide/multi-device-and-station.md) |
+| 制作主题皮肤、卡片模板或接入 AI Agent | [样式包开发](./dev/style-packs.md) · [Bot / AI Agent 接入](./dev/bot-and-agent.md) · [API 参考](./dev/api-reference.md) |

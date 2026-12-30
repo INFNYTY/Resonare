@@ -3,7 +3,7 @@
 Resonare follows one simple rule for customization: **stack what composes cleanly, isolate what must be singular.**
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/en/style-pack-slots.svg" alt="Composable Style Packs: Singular Slots vs Additive Cards" />
+  <img src="../../assets/diagrams/en/style-pack-slots.svg" alt="Composable Style Packs: Singular Slots vs Additive Cards" />
   <figcaption>colors, typography, and layout resolve to 1 winning pack per slot; declarative cards stack infinitely</figcaption>
 </figure>
 

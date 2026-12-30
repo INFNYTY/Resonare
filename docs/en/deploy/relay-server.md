@@ -4,7 +4,7 @@
 
 ## Option 1: Docker Compose (Recommended)
 
-Use [deploy/compose.example.yml](https://github.com/INFNYTY/resonare/blob/main/deploy/compose.example.yml):
+Use [deploy/compose.example.yml](https://github.com/INFNYTY/Resonare/blob/main/deploy/compose.example.yml):
 
 ### 1. Generate three independent secrets
 

@@ -7,7 +7,7 @@
 传统聊天软件常常把网络长连接、加密解密、本地数据库全塞进界面进程里，结果 Web、桌面、移动端和 Bot 各自一套实现，同步困难、接口分裂。Resonare 直接把“客户端后端”抽出来成为独立实体，叫做 **电台服务器（Station Server）**。
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" />
+  <img src="../assets/diagrams/architecture-overview.svg" alt="Resonare 三层解耦总体架构" />
   <figcaption>三层解耦：所有终端形态与 Bot 适配器均通过 HTTP + WS JSON 连接到电台服务器</figcaption>
 </figure>
 

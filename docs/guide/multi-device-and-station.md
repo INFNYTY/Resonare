@@ -20,7 +20,7 @@
 - **改密不断线**：用户在弹窗里修改自己的口令时，旧会话令牌会立刻失效，同时前端自动无缝换发新令牌，不会被踢出当前页面。
 
 <figure class="rsr-shot">
-  <img src="/screenshots/station-auth.png" alt="电台访问与账号管理弹窗" />
+  <img src="../assets/screenshots/station-auth.png" alt="电台访问与账号管理弹窗" />
   <figcaption>电台访问与账号：展示独立电台模式、管理员账号与按执照隔离的受限账号配置</figcaption>
 </figure>
 
@@ -41,7 +41,7 @@
 很多新手会把“拉取中继缓冲”和“历史同步凭证”混淆，它们其实是互补的两件事：
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/blind-bridge-sync.svg" alt="一次性同步凭证与服务端盲搭桥同步" />
+  <img src="../assets/diagrams/blind-bridge-sync.svg" alt="一次性同步凭证与服务端盲搭桥同步" />
   <figcaption>超过中继台滚动缓冲期后，借助归档 Bot 或老群友发出的 sys.sync_offer 卡片完成端到端补齐</figcaption>
 </figure>
 

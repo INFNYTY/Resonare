@@ -20,7 +20,7 @@ Open **Me → Station Access &amp; Accounts**:
 - **Seamless password change**: Updating your password invalidates old tokens and issues a fresh session without kicking you out.
 
 <figure class="rsr-shot">
-  <img src="/screenshots/station-auth.png" alt="Station Access & Accounts modal" />
+  <img src="../../assets/screenshots/station-auth.png" alt="Station Access & Accounts modal" />
   <figcaption>Station Access &amp; Accounts: standalone mode badge, admin account, and license-scoped guest user</figcaption>
 </figure>
 
@@ -39,7 +39,7 @@ When running **two separate Station Servers** (e.g. desktop + laptop), pass `-la
 ## Two Types of History Sync
 
 <figure class="rsr-diagram">
-  <img src="/diagrams/en/blind-bridge-sync.svg" alt="One-Time Sync Offer + Blind Relay Bridge" />
+  <img src="../../assets/diagrams/en/blind-bridge-sync.svg" alt="One-Time Sync Offer + Blind Relay Bridge" />
   <figcaption>Backfill history past relay retention via a one-time sys.sync_offer card and blind server bridge</figcaption>
 </figure>
 

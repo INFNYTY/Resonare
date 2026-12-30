@@ -22,7 +22,7 @@ Relays use limited-use invite codes by default. Request one from your Relay oper
 RSON-INVITE-2:pGFra2ludml0ZV9jb2Rl...
 ```
 
-To host your own Relay, see [Deploy Relay Server](/en/deploy/relay-server).
+To host your own Relay, see [Deploy Relay Server](../deploy/relay-server.md).
 
 ## 3. Complete the Two-Step Wizard
 
