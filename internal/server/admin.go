@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/INFNYTY/resonare/internal/server/store"
@@ -38,19 +41,139 @@ func extractAdminToken(r *http.Request) string {
 	return ""
 }
 
+type adminRateLimiter struct {
+	mu       sync.Mutex
+	failures map[string][]time.Time
+}
+
+func newAdminRateLimiter() *adminRateLimiter {
+	return &adminRateLimiter{failures: make(map[string][]time.Time)}
+}
+
+func (l *adminRateLimiter) isBlocked(key string, now time.Time) bool {
+	if l == nil {
+		return false
+	}
+	cutoff := now.Add(-AdminAuthWindow)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	kept := l.prune(key, cutoff)
+	return len(kept) >= AdminAuthMaxFailures
+}
+
+func (l *adminRateLimiter) recordFailure(key string, now time.Time) {
+	if l == nil {
+		return
+	}
+	cutoff := now.Add(-AdminAuthWindow)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	kept := append(l.prune(key, cutoff), now)
+	l.failures[key] = kept
+}
+
+func (l *adminRateLimiter) reset(key string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	delete(l.failures, key)
+	l.mu.Unlock()
+}
+
+func (l *adminRateLimiter) prune(key string, cutoff time.Time) []time.Time {
+	prev := l.failures[key]
+	kept := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(l.failures, key)
+		return nil
+	}
+	l.failures[key] = kept
+	return kept
+}
+
+func clientIPKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func normalizeInviteAddressHint(raw, publicBaseURL, hostServer string, r *http.Request) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if base := strings.TrimSpace(publicBaseURL); base != "" {
+			trimmed = base
+		} else if r != nil && r.Host != "" {
+			scheme := "ws"
+			if r.TLS != nil {
+				scheme = "wss"
+			} else if xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfp != "" {
+				first, _, _ := strings.Cut(xfp, ",")
+				if strings.EqualFold(strings.TrimSpace(first), "https") {
+					scheme = "wss"
+				}
+			}
+			trimmed = scheme + "://" + r.Host + PathWS
+		} else if hostServer != "" {
+			trimmed = "wss://" + hostServer + PathWS
+		}
+	}
+	if trimmed == "" {
+		return "", errors.New("addressHint is required")
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "ws://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return "", errors.New("invalid addressHint")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		u.Scheme = "ws"
+	case "https":
+		u.Scheme = "wss"
+	case "ws", "wss":
+		u.Scheme = strings.ToLower(u.Scheme)
+	default:
+		return "", errors.New("invalid addressHint scheme")
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = PathWS
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
+}
+
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.AdminToken == "" {
 			writeAdminErr(w, http.StatusServiceUnavailable, "admin api disabled: missing admin token")
 			return
 		}
+		ipKey := clientIPKey(r)
+		now := s.cfg.Clock()
+		if s.admRate.isBlocked(ipKey, now) {
+			writeAdminErr(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+			return
+		}
 		got := extractAdminToken(r)
 		gotSum := sha256.Sum256([]byte(got))
 		wantSum := sha256.Sum256([]byte(s.cfg.AdminToken))
 		if subtle.ConstantTimeCompare(gotSum[:], wantSum[:]) != 1 {
+			s.admRate.recordFailure(ipKey, now)
 			writeAdminErr(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		s.admRate.reset(ipKey)
 		next(w, r)
 	}
 }
@@ -392,7 +515,12 @@ func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request)
 		}
 		ttl = time.Duration(req.TTLHours) * time.Hour
 	}
-	code, rec, err := s.CreateInvite(r.Context(), req.MaxUses, ttl, req.AddressHint)
+	addrHint, err := normalizeInviteAddressHint(req.AddressHint, s.cfg.PublicBaseURL, s.cfg.HostServer, r)
+	if err != nil {
+		writeAdminErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	code, rec, err := s.CreateInvite(r.Context(), req.MaxUses, ttl, addrHint)
 	if err != nil {
 		writeAdminErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -614,6 +742,10 @@ func (s *Server) handleAdminUI(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := fs.Stat(s.cfg.AdminUI, rel)
 	if err != nil || info.IsDir() {
+		if strings.HasPrefix(rel, "assets/") || path.Ext(rel) != "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if _, idxErr := fs.Stat(s.cfg.AdminUI, "index.html"); idxErr != nil {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte("admin ui not built"))
@@ -629,6 +761,7 @@ func (s *Server) handleAdminUI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	switch {
 	case strings.HasSuffix(rel, ".html"):
+		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	case strings.HasSuffix(rel, ".js"):
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
@@ -636,6 +769,14 @@ func (s *Server) handleAdminUI(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	case strings.HasSuffix(rel, ".svg"):
 		w.Header().Set("Content-Type", "image/svg+xml")
+	case strings.HasSuffix(rel, ".png"):
+		w.Header().Set("Content-Type", "image/png")
+	case strings.HasSuffix(rel, ".webp"):
+		w.Header().Set("Content-Type", "image/webp")
+	case strings.HasSuffix(rel, ".ico"):
+		w.Header().Set("Content-Type", "image/x-icon")
+	case strings.HasSuffix(rel, ".woff2"):
+		w.Header().Set("Content-Type", "font/woff2")
 	case strings.HasSuffix(rel, ".json"):
 		w.Header().Set("Content-Type", "application/json")
 	}

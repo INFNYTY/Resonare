@@ -18,6 +18,8 @@ const (
 	DefaultWriteTimeout      = 10 * time.Second
 	DefaultIdleUnauthTimeout = 30 * time.Second
 	DefaultInviteTTL         = 24 * time.Hour
+	WSPingInterval           = 25 * time.Second
+	WSPongTimeout            = 10 * time.Second
 
 	DefaultAllowPublicCreate       = true
 	DefaultAllowPrivateCreate      = true

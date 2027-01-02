@@ -13,6 +13,11 @@ const (
 	DefaultEventBuffer    = 128
 	DefaultWriteTimeout   = 10 * time.Second
 	DefaultSyncOfferTTL   = 15 * time.Minute
+	WSPingInterval        = 25 * time.Second
+	WSPongTimeout         = 10 * time.Second
+	LoginRateMaxFailures  = 10
+	LoginRateWindow       = time.Minute
+	SyncBridgeChunkBytes  = 256 * 1024
 	DefaultSQLiteFileName = "leaf.db"
 	DefaultSQLitePragmas  = "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 
@@ -64,6 +69,7 @@ const (
 
 	PathAPIHealth            = "/api/health"
 	PathAPIWS                = "/api/ws"
+	PathAPIStationConfig     = "/api/station/config"
 	PathAPIRoots             = "/api/roots"
 	PathAPILeaves            = "/api/leaves"
 	PathAPILeavesRegister    = "/api/leaves/register"

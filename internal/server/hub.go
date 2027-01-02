@@ -112,6 +112,23 @@ func (h *Hub) DisconnectRoot(rootPub []byte) int {
 	return len(closers)
 }
 
+func (h *Hub) CloseAll() int {
+	var closers []func()
+	h.mu.Lock()
+	for id, conn := range h.byID {
+		if conn.closeFn != nil {
+			closers = append(closers, conn.closeFn)
+		}
+		delete(h.byID, id)
+	}
+	h.byRoot = make(map[string]map[uint64]*clientConn)
+	h.mu.Unlock()
+	for _, fn := range closers {
+		fn()
+	}
+	return len(closers)
+}
+
 func (h *Hub) SendToConn(connID uint64, raw []byte) bool {
 	h.mu.RLock()
 	conn := h.byID[connID]

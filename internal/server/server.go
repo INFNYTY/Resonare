@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -22,7 +23,10 @@ type Server struct {
 	presence *PresenceHub
 	bridge   *SyncBridgeHub
 	chRate   *channelRateLimiter
+	admRate  *adminRateLimiter
 	sweeper  *Sweeper
+	mu       sync.RWMutex
+	runCtx   context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	mux      *http.ServeMux
@@ -43,6 +47,7 @@ func New(cfg Config) (*Server, error) {
 		presence: presence,
 		bridge:   bridge,
 		chRate:   newChannelRateLimiter(),
+		admRate:  newAdminRateLimiter(),
 		sweeper:  NewSweeper(cfg.Store, cfg.MediaStore, hub, bridge, cfg.Clock, cfg.SweepInterval),
 		mux:      http.NewServeMux(),
 	}
@@ -56,7 +61,7 @@ func New(cfg Config) (*Server, error) {
 }
 
 func (s *Server) Start(ctx context.Context) error {
-	if _, err := s.cfg.Store.GetPolicy(ctx); errors.Is(err, store.ErrNotFound) {
+	if existing, err := s.cfg.Store.GetPolicy(ctx); errors.Is(err, store.ErrNotFound) {
 		defaultPol := protocol.ServerPolicyPayload{
 			Version:                 1,
 			AllowDME2EE:             true,
@@ -95,10 +100,42 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	} else if err != nil {
 		return err
+	} else {
+		var obj protocol.SignedObject
+		needsResign := protocol.UnmarshalCBOR(existing.SignedPolicyBytes, &obj) != nil ||
+			!bytes.Equal(obj.Signer, s.pub)
+		if !needsResign {
+			if _, decErr := protocol.DecodeSigned[protocol.ServerPolicyPayload](&obj, protocol.SignKindServerPolicy); decErr != nil {
+				needsResign = true
+			}
+		}
+		if needsResign {
+			pol := protocol.ServerPolicyPayload{
+				Version:                 existing.Version,
+				AllowDME2EE:             existing.AllowDME2EE,
+				RequireBotDeclaration:   existing.RequireBotDeclaration,
+				AllowPublicCreate:       existing.AllowPublicCreate,
+				AllowPrivateCreate:      existing.AllowPrivateCreate,
+				BufferRetentionSec:      existing.BufferRetentionSec,
+				MediaRetentionSec:       existing.MediaRetentionSec,
+				MaxLeavesPerRoot:        existing.MaxLeavesPerRoot,
+				MaxChannelsPerRoot:      existing.MaxChannelsPerRoot,
+				MaxPersonalPerLeaf:      existing.MaxPersonalPerLeaf,
+				MaxMediaBytes:           existing.MaxMediaBytes,
+				MaxChannelCreatePerHour: existing.MaxChannelCreatePerHour,
+				UpdatedAtMs:             s.cfg.Clock().UnixMilli(),
+			}
+			if err := s.UpdatePolicy(ctx, pol); err != nil {
+				return err
+			}
+		}
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.runCtx = runCtx
 	s.cancel = cancel
+	s.mu.Unlock()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -107,11 +144,26 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) Close() {
-	if s.cancel != nil {
-		s.cancel()
-		s.wg.Wait()
+func (s *Server) baseContext() context.Context {
+	s.mu.RLock()
+	ctx := s.runCtx
+	s.mu.RUnlock()
+	if ctx != nil {
+		return ctx
 	}
+	return context.Background()
+}
+
+func (s *Server) Close() {
+	s.mu.Lock()
+	cancel := s.cancel
+	s.cancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.hub.CloseAll()
+	s.wg.Wait()
 }
 
 func (s *Server) Handler() http.Handler {

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +27,7 @@ type ServerConn struct {
 	writeTimeout  time.Duration
 	reconnectBase time.Duration
 	reconnectMax  time.Duration
+	tlsConfig     *tls.Config
 	onDelta       func(protocol.DeltaFrame)
 	onEvent       func(protocol.ServerEvent)
 	onState       func(connected bool, serverPub []byte)
@@ -55,6 +58,7 @@ type connOptions struct {
 	writeTimeout  time.Duration
 	reconnectBase time.Duration
 	reconnectMax  time.Duration
+	tlsConfig     *tls.Config
 	onDelta       func(protocol.DeltaFrame)
 	onEvent       func(protocol.ServerEvent)
 	onState       func(connected bool, serverPub []byte)
@@ -72,6 +76,7 @@ func newServerConn(parent context.Context, opts connOptions) *ServerConn {
 		writeTimeout:  opts.writeTimeout,
 		reconnectBase: opts.reconnectBase,
 		reconnectMax:  opts.reconnectMax,
+		tlsConfig:     opts.tlsConfig,
 		onDelta:       opts.onDelta,
 		onEvent:       opts.onEvent,
 		onState:       opts.onState,
@@ -82,7 +87,13 @@ func newServerConn(parent context.Context, opts connOptions) *ServerConn {
 }
 
 func (c *ServerConn) ConnectOnce(ctx context.Context, inviteToken []byte) (protocol.ServerPolicyPayload, error) {
-	ws, _, err := websocket.Dial(ctx, c.wsURL, nil)
+	var dialOpts *websocket.DialOptions
+	if c.tlsConfig != nil {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = c.tlsConfig
+		dialOpts = &websocket.DialOptions{HTTPClient: &http.Client{Transport: tr}}
+	}
+	ws, _, err := websocket.Dial(ctx, c.wsURL, dialOpts)
 	if err != nil {
 		return protocol.ServerPolicyPayload{}, err
 	}
@@ -100,6 +111,7 @@ func (c *ServerConn) ConnectOnce(ctx context.Context, inviteToken []byte) (proto
 
 	readerDone := make(chan struct{})
 	writerDone := make(chan struct{})
+	pingDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
 		c.writerLoop(sessionCtx, ws, writeCh, sessionCancel)
@@ -108,10 +120,15 @@ func (c *ServerConn) ConnectOnce(ctx context.Context, inviteToken []byte) (proto
 		defer close(readerDone)
 		c.readerLoop(sessionCtx, ws, sessionCancel)
 	}()
+	go func() {
+		defer close(pingDone)
+		c.pingLoop(sessionCtx, ws, sessionCancel)
+	}()
 
 	fail := func(err error) (protocol.ServerPolicyPayload, error) {
 		sessionCancel()
 		_ = ws.CloseNow()
+		<-pingDone
 		<-readerDone
 		<-writerDone
 		c.clearPending()
@@ -125,14 +142,14 @@ func (c *ServerConn) ConnectOnce(ctx context.Context, inviteToken []byte) (proto
 	if len(c.expectedPub) > 0 && !bytes.Equal(hello.ServerPub, c.expectedPub) {
 		return fail(ErrServerPinMismatch)
 	}
-	if !bytes.Equal(hello.Challenge.Signer, hello.ServerPub) {
+	if hello.Challenge == nil || !bytes.Equal(hello.Challenge.Signer, hello.ServerPub) {
 		return fail(ErrServerPinMismatch)
 	}
 	chal, err := protocol.DecodeSigned[protocol.AuthChallengePayload](hello.Challenge, protocol.SignKindAuthChallenge)
 	if err != nil {
 		return fail(err)
 	}
-	if !bytes.Equal(hello.Policy.Signer, hello.ServerPub) {
+	if hello.Policy == nil || !bytes.Equal(hello.Policy.Signer, hello.ServerPub) {
 		return fail(ErrServerPinMismatch)
 	}
 	pol, err := protocol.DecodeSigned[protocol.ServerPolicyPayload](hello.Policy, protocol.SignKindServerPolicy)
@@ -181,6 +198,7 @@ func (c *ServerConn) ConnectOnce(ctx context.Context, inviteToken []byte) (proto
 		<-readerDone
 		sessionCancel()
 		_ = ws.CloseNow()
+		<-pingDone
 		<-writerDone
 		c.clearPending()
 		c.mu.Lock()
@@ -197,6 +215,38 @@ func (c *ServerConn) ConnectOnce(ctx context.Context, inviteToken []byte) (proto
 	return pol, nil
 }
 
+func (c *ServerConn) connectWithRetry() {
+	dialCtx, cancel := context.WithTimeout(c.ctx, c.rpcTimeout)
+	_, err := c.ConnectOnce(dialCtx, nil)
+	cancel()
+	if err == nil {
+		return
+	}
+	if errors.Is(err, ErrServerPinMismatch) || errors.Is(err, ErrUnauthorized) || strings.Contains(err.Error(), "(revoked)") {
+		return
+	}
+	c.reconnectLoop()
+}
+
+func (c *ServerConn) pingLoop(ctx context.Context, ws *websocket.Conn, cancel context.CancelFunc) {
+	ticker := time.NewTicker(WSPingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pCtx, pCancel := context.WithTimeout(ctx, WSPongTimeout)
+			err := ws.Ping(pCtx)
+			pCancel()
+			if err != nil {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
 func (c *ServerConn) reconnectLoop() {
 	delay := c.reconnectBase
 	for {
@@ -211,7 +261,7 @@ func (c *ServerConn) reconnectLoop() {
 		if err == nil {
 			return
 		}
-		if errors.Is(err, ErrServerPinMismatch) || strings.Contains(err.Error(), "(revoked)") {
+		if errors.Is(err, ErrServerPinMismatch) || errors.Is(err, ErrUnauthorized) || strings.Contains(err.Error(), "(revoked)") {
 			return
 		}
 		delay *= 2

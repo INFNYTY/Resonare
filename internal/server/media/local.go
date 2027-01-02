@@ -90,3 +90,18 @@ func (l *LocalStore) Delete(_ context.Context, key string) error {
 	}
 	return err
 }
+
+func (l *LocalStore) Stat(_ context.Context, key string) (int64, error) {
+	path, err := l.resolve(key)
+	if err != nil {
+		return 0, err
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}

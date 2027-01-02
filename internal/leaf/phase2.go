@@ -208,6 +208,37 @@ func isFallbackableRPCError(err error) bool {
 	return strings.Contains(msg, "unknown method") || strings.Contains(msg, "unavailable")
 }
 
+type mediaServerIDCtxKey struct{}
+
+func hostMatchesPattern(host, pattern string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	p := strings.ToLower(strings.TrimSpace(pattern))
+	if h == "" || p == "" {
+		return false
+	}
+	if p == "*" {
+		return true
+	}
+	if strings.Contains(p, "://") {
+		if u, err := url.Parse(p); err == nil && u.Hostname() != "" {
+			p = strings.ToLower(u.Hostname())
+		}
+	} else if hp, _, err := net.SplitHostPort(p); err == nil && hp != "" {
+		p = strings.ToLower(hp)
+	}
+	if strings.HasPrefix(p, "*.") {
+		suffix := strings.TrimPrefix(p, "*")
+		return strings.HasSuffix(h, suffix)
+	}
+	if _, ipNet, err := net.ParseCIDR(p); err == nil {
+		if ip := net.ParseIP(h); ip != nil {
+			return ipNet.Contains(ip)
+		}
+		return false
+	}
+	return h == p
+}
+
 func (s *Service) validateDirectMediaURL(serverID, rawURL string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -222,6 +253,20 @@ func (s *Service) validateDirectMediaURL(serverID, rawURL string) error {
 	}
 	if relayHost != "" && targetHost == relayHost {
 		return nil
+	}
+	s.mu.RLock()
+	activeConn := s.conns[serverID]
+	allowedHosts := append([]string(nil), s.cfg.AllowedMediaHosts...)
+	s.mu.RUnlock()
+	if activeConn != nil {
+		if ru, rErr := url.Parse(activeConn.wsURL); rErr == nil && strings.EqualFold(ru.Hostname(), targetHost) {
+			return nil
+		}
+	}
+	for _, pat := range allowedHosts {
+		if hostMatchesPattern(targetHost, pat) {
+			return nil
+		}
 	}
 	ip := net.ParseIP(targetHost)
 	if ip != nil {
@@ -283,7 +328,8 @@ func (s *Service) UploadMediaWithDedupe(ctx context.Context, serverID string, ch
 			if err := s.validateDirectMediaURL(serverID, initRes.UploadURL); err != nil {
 				return protocol.MediaUploadResult{}, err
 			}
-			if err := s.httpPutDirect(ctx, initRes.UploadURL, contentType, sanitizeDirectHeaders(initRes.UploadHeaders), data); err != nil {
+			mediaCtx := context.WithValue(ctx, mediaServerIDCtxKey{}, serverID)
+			if err := s.httpPutDirect(mediaCtx, initRes.UploadURL, contentType, sanitizeDirectHeaders(initRes.UploadHeaders), data); err != nil {
 				return protocol.MediaUploadResult{}, err
 			}
 			var commitRes protocol.MediaUploadResult
@@ -300,6 +346,9 @@ func (s *Service) UploadMediaWithDedupe(ctx context.Context, serverID string, ch
 		}
 	}
 
+	if len(data) > protocol.MaxWireFrameBytes-64*1024 {
+		return protocol.MediaUploadResult{}, errors.New("leaf: media exceeds inline frame limit; enable presigned relay media storage")
+	}
 	var res protocol.MediaUploadResult
 	err = conn.Call(ctx, protocol.MethodMediaUpload, protocol.MediaUploadParams{
 		ChannelID:   channelID,

@@ -343,26 +343,68 @@ func (st *sessionState) handleMediaUploadCommit(req *protocol.RPCRequest) {
 	var verifiedSHA [32]byte
 	hasSHA := false
 	if st.srv.cfg.MediaStore != nil {
-		data, getErr := st.srv.cfg.MediaStore.Get(st.ctx, rec.StorageKey)
-		if errors.Is(getErr, media.ErrTooLarge) {
-			_ = st.srv.cfg.MediaStore.Delete(st.ctx, rec.StorageKey)
-			_ = st.srv.cfg.Store.DeleteMediaObject(st.ctx, rec.ObjectID)
-			st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "uploaded media exceeds limit")
-			return
+		if !params.Dedupe {
+			if statter, ok := st.srv.cfg.MediaStore.(media.Statter); ok {
+				sz, statErr := statter.Stat(st.ctx, rec.StorageKey)
+				if errors.Is(statErr, media.ErrNotFound) {
+					st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "uploaded media blob missing")
+					return
+				}
+				if statErr != nil {
+					st.sendErr(req.ReqID, protocol.ErrCodeInternal, statErr.Error())
+					return
+				}
+				if sz > maxBytes {
+					_ = st.srv.cfg.MediaStore.Delete(st.ctx, rec.StorageKey)
+					_ = st.srv.cfg.Store.DeleteMediaObject(st.ctx, rec.ObjectID)
+					st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "uploaded media exceeds relay limit")
+					return
+				}
+				actualSize = sz
+			} else {
+				data, getErr := st.srv.cfg.MediaStore.Get(st.ctx, rec.StorageKey)
+				if errors.Is(getErr, media.ErrTooLarge) {
+					_ = st.srv.cfg.MediaStore.Delete(st.ctx, rec.StorageKey)
+					_ = st.srv.cfg.Store.DeleteMediaObject(st.ctx, rec.ObjectID)
+					st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "uploaded media exceeds limit")
+					return
+				}
+				if getErr != nil {
+					st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "uploaded media blob missing")
+					return
+				}
+				if int64(len(data)) > maxBytes {
+					_ = st.srv.cfg.MediaStore.Delete(st.ctx, rec.StorageKey)
+					_ = st.srv.cfg.Store.DeleteMediaObject(st.ctx, rec.ObjectID)
+					st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "uploaded media exceeds relay limit")
+					return
+				}
+				actualSize = int64(len(data))
+				verifiedSHA = sha256.Sum256(data)
+				hasSHA = true
+			}
+		} else {
+			data, getErr := st.srv.cfg.MediaStore.Get(st.ctx, rec.StorageKey)
+			if errors.Is(getErr, media.ErrTooLarge) {
+				_ = st.srv.cfg.MediaStore.Delete(st.ctx, rec.StorageKey)
+				_ = st.srv.cfg.Store.DeleteMediaObject(st.ctx, rec.ObjectID)
+				st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "uploaded media exceeds limit")
+				return
+			}
+			if getErr != nil {
+				st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "uploaded media blob missing")
+				return
+			}
+			if int64(len(data)) > maxBytes {
+				_ = st.srv.cfg.MediaStore.Delete(st.ctx, rec.StorageKey)
+				_ = st.srv.cfg.Store.DeleteMediaObject(st.ctx, rec.ObjectID)
+				st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "uploaded media exceeds relay limit")
+				return
+			}
+			actualSize = int64(len(data))
+			verifiedSHA = sha256.Sum256(data)
+			hasSHA = true
 		}
-		if getErr != nil {
-			st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "uploaded media blob missing")
-			return
-		}
-		if int64(len(data)) > maxBytes {
-			_ = st.srv.cfg.MediaStore.Delete(st.ctx, rec.StorageKey)
-			_ = st.srv.cfg.Store.DeleteMediaObject(st.ctx, rec.ObjectID)
-			st.sendErr(req.ReqID, protocol.ErrCodeQuotaExceeded, "uploaded media exceeds relay limit")
-			return
-		}
-		actualSize = int64(len(data))
-		verifiedSHA = sha256.Sum256(data)
-		hasSHA = true
 	}
 	nowMs := st.srv.cfg.Clock().UnixMilli()
 	expMs := nowMs + st.srv.effectiveMediaRetention(pol).Milliseconds()

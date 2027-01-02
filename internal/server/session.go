@@ -100,12 +100,20 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(protocol.MaxWireFrameBytes)
 
-	ctx, cancel := context.WithCancel(r.Context())
+	s.wg.Add(1)
+	defer s.wg.Done()
+
+	ctx, cancel := context.WithCancel(s.baseContext())
 	origin := s.cfg.PublicBaseURL
 	if origin == "" && r.Host != "" {
 		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		if r.TLS != nil {
 			scheme = "https"
+		} else if xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfp != "" {
+			first, _, _ := strings.Cut(xfp, ",")
+			if strings.EqualFold(strings.TrimSpace(first), "https") {
+				scheme = "https"
+			}
 		}
 		origin = scheme + "://" + r.Host
 	}
@@ -141,6 +149,27 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		st.writerLoop()
 	}()
 
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		ticker := time.NewTicker(WSPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pCtx, pCancel := context.WithTimeout(ctx, WSPongTimeout)
+				err := ws.Ping(pCtx)
+				pCancel()
+				if err != nil {
+					st.close()
+					return
+				}
+			}
+		}
+	}()
+
 	idleTimer := time.AfterFunc(s.cfg.IdleUnauthTimeout, func() {
 		if !st.authenticated.Load() {
 			st.close()
@@ -174,6 +203,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	st.close()
+	<-pingDone
 	<-writerDone
 }
 

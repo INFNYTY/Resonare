@@ -6,12 +6,79 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/INFNYTY/resonare/pkg/crypto"
 )
+
+type loginRateLimiter struct {
+	mu       sync.Mutex
+	failures map[string][]time.Time
+}
+
+func newLoginRateLimiter() *loginRateLimiter {
+	return &loginRateLimiter{failures: make(map[string][]time.Time)}
+}
+
+func (l *loginRateLimiter) isBlocked(key string, now time.Time) bool {
+	if l == nil {
+		return false
+	}
+	cutoff := now.Add(-LoginRateWindow)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.prune(key, cutoff)) >= LoginRateMaxFailures
+}
+
+func (l *loginRateLimiter) recordFailure(key string, now time.Time) {
+	if l == nil {
+		return
+	}
+	cutoff := now.Add(-LoginRateWindow)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failures[key] = append(l.prune(key, cutoff), now)
+}
+
+func (l *loginRateLimiter) reset(key string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	delete(l.failures, key)
+	l.mu.Unlock()
+}
+
+func (l *loginRateLimiter) prune(key string, cutoff time.Time) []time.Time {
+	prev := l.failures[key]
+	kept := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(l.failures, key)
+		return nil
+	}
+	l.failures[key] = kept
+	return kept
+}
+
+var errTooManyLoginAttempts = errors.New("too many failed login attempts, try again later")
+
+func requestClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
 
 type localUserCtxKey struct{}
 
@@ -323,18 +390,112 @@ func (s *Service) ChangeLocalPassword(ctx context.Context, username, oldPassword
 	return s.LoginLocalUser(ctx, username, newPassword)
 }
 
-func isAllowedSameOrigin(r *http.Request) bool {
-	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+func (s *Service) effectiveRequestHost(r *http.Request) string {
+	s.mu.RLock()
+	trustProxy := s.cfg.TrustProxy
+	s.mu.RUnlock()
+	if trustProxy {
+		if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+			first, _, _ := strings.Cut(xfh, ",")
+			if trimmed := strings.TrimSpace(first); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return r.Host
+}
+
+func (s *Service) isOriginExplicitlyAllowed(origin string) bool {
+	if origin == "" {
 		return false
 	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	normOrigin := strings.ToLower(strings.TrimRight(origin, "/"))
+	normHost := strings.ToLower(u.Host)
+	s.mu.RLock()
+	list := s.cfg.AllowedOrigins
+	s.mu.RUnlock()
+	for _, allowed := range list {
+		a := strings.ToLower(strings.TrimRight(strings.TrimSpace(allowed), "/"))
+		if a == "" {
+			continue
+		}
+		if a == "*" || a == normOrigin || a == normHost {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) isAllowedOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin != "" {
 		u, err := url.Parse(origin)
-		if err != nil || !strings.EqualFold(u.Host, r.Host) {
-			return false
+		if err == nil && strings.EqualFold(u.Host, s.effectiveRequestHost(r)) {
+			return true
 		}
+		return s.isOriginExplicitlyAllowed(origin)
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		return false
 	}
 	return true
+}
+
+func (s *Service) wsOriginPatterns(r *http.Request) []string {
+	seen := make(map[string]struct{})
+	var patterns []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		lk := strings.ToLower(p)
+		if _, ok := seen[lk]; ok {
+			return
+		}
+		seen[lk] = struct{}{}
+		patterns = append(patterns, p)
+	}
+	if h := s.effectiveRequestHost(r); h != "" {
+		add(h)
+	}
+	s.mu.RLock()
+	list := s.cfg.AllowedOrigins
+	s.mu.RUnlock()
+	for _, allowed := range list {
+		a := strings.TrimSpace(allowed)
+		if a == "" {
+			continue
+		}
+		if a == "*" {
+			add("*")
+			continue
+		}
+		if strings.Contains(a, "://") {
+			if u, err := url.Parse(a); err == nil && u.Host != "" {
+				add(u.Host)
+				continue
+			}
+		}
+		add(a)
+	}
+	return patterns
+}
+
+func writeCORSHeaders(w http.ResponseWriter, origin string) {
+	w.Header().Add("Vary", "Origin")
+	if origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+	} else {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	}
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Resonare-File-Key")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Max-Age", "600")
 }
 
 func (s *Service) authMiddleware(next http.Handler) http.Handler {
@@ -344,8 +505,21 @@ func (s *Service) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-			if !isAllowedSameOrigin(r) {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		originAllowed := s.isAllowedOrigin(r)
+		if origin != "" && originAllowed {
+			writeCORSHeaders(w, origin)
+		}
+		if r.Method == http.MethodOptions {
+			if origin == "" || originAllowed {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			writeErr(w, http.StatusForbidden, errors.New("cross-origin request blocked"))
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if !originAllowed {
 				writeErr(w, http.StatusForbidden, errors.New("cross-origin request blocked"))
 				return
 			}

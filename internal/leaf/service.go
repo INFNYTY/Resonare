@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -20,15 +22,30 @@ import (
 )
 
 type Config struct {
-	DataDir       string
-	MasterKey     []byte
-	Passphrase    string
-	IsBot         bool
-	Embedded      bool
-	Clock         func() time.Time
-	RPCTimeout    time.Duration
-	ReconnectBase time.Duration
-	ReconnectMax  time.Duration
+	DataDir            string
+	MasterKey          []byte
+	Passphrase         string
+	IsBot              bool
+	Embedded           bool
+	AllowedOrigins     []string
+	TrustProxy         bool
+	AllowedMediaHosts  []string
+	CustomCAPEM        []byte
+	StationConfigPath  string
+	OnStationConfigSet func(StationRuntimeConfig) error
+	Clock              func() time.Time
+	RPCTimeout         time.Duration
+	ReconnectBase      time.Duration
+	ReconnectMax       time.Duration
+}
+
+type StationRuntimeConfig struct {
+	DataDir           string   `json:"dataDir"`
+	Embedded          bool     `json:"embedded"`
+	AllowedOrigins    []string `json:"allowedOrigins"`
+	TrustProxy        bool     `json:"trustProxy"`
+	AllowedMediaHosts []string `json:"allowedMediaHosts"`
+	LANDiscovery      bool     `json:"lanDiscovery"`
 }
 
 type RootView struct {
@@ -138,6 +155,9 @@ type Service struct {
 	bridges    *bridgeManager
 	lan        *lanManager
 	httpClient *http.Client
+	tlsConfig  *tls.Config
+	loginRate  *loginRateLimiter
+	lanActive  bool
 	clock      func() time.Time
 
 	ctx    context.Context
@@ -236,20 +256,26 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	return &Service{
-		cfg:     cfg,
-		store:   st,
-		vault:   vault,
-		bus:     NewEventBus(DefaultEventBuffer),
-		bridges: newBridgeManager(),
-		lan:     newLANManager(),
-		httpClient: &http.Client{
-			Timeout:   60 * time.Second,
-			Transport: tr,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+	var tlsCfg *tls.Config
+	if len(cfg.CustomCAPEM) > 0 {
+		pool, _ := x509.SystemCertPool()
+		if pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if pool.AppendCertsFromPEM(cfg.CustomCAPEM) {
+			tlsCfg = &tls.Config{RootCAs: pool}
+			tr.TLSClientConfig = tlsCfg
+		}
+	}
+	svc := &Service{
+		cfg:       cfg,
+		store:     st,
+		vault:     vault,
+		bus:       NewEventBus(DefaultEventBuffer),
+		bridges:   newBridgeManager(),
+		lan:       newLANManager(),
+		tlsConfig: tlsCfg,
+		loginRate: newLoginRateLimiter(),
 		clock:     cfg.Clock,
 		ctx:       runCtx,
 		cancel:    cancel,
@@ -257,7 +283,23 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 		members:   make(map[string][]MemberView),
 		peerAgree: make(map[string][]byte),
 		peerNames: make(map[string]string),
-	}, nil
+	}
+	svc.httpClient = &http.Client{
+		Timeout:   5 * time.Minute,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("leaf: too many media redirects")
+			}
+			srvID, _ := req.Context().Value(mediaServerIDCtxKey{}).(string)
+			if err := svc.validateDirectMediaURL(srvID, req.URL.String()); err != nil {
+				return err
+			}
+			return nil
+		},
+	}
+	go svc.autoConnectSavedServers()
+	return svc, nil
 }
 
 func (s *Service) Close() {
@@ -478,17 +520,144 @@ func (s *Service) resolveServerBindingID(ctx context.Context, serverPub, rootPub
 	return fullScopedID, nil
 }
 
+func normalizeRelayWSURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ErrInvalidConfig
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "ws://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return "", ErrInvalidConfig
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		u.Scheme = "ws"
+	case "https":
+		u.Scheme = "wss"
+	case "ws", "wss":
+		u.Scheme = strings.ToLower(u.Scheme)
+	default:
+		return "", ErrInvalidConfig
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/ws"
+	}
+	u.Fragment = ""
+	return u.String(), nil
+}
+
+func (s *Service) autoConnectSavedServers() {
+	rows, err := s.store.listServers(s.ctx)
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		if s.ctx.Err() != nil {
+			return
+		}
+		if strings.TrimSpace(row.WSURL) == "" {
+			continue
+		}
+		s.mu.RLock()
+		_, exists := s.conns[row.ServerID]
+		s.mu.RUnlock()
+		if exists {
+			continue
+		}
+		rootPriv, err := s.loadRootPriv(s.ctx, row.RootPub)
+		if err != nil {
+			continue
+		}
+		wsURL, err := normalizeRelayWSURL(row.WSURL)
+		if err != nil {
+			continue
+		}
+		conn := s.buildConn(row.ServerID, wsURL, ed25519.PublicKey(row.ServerPub), rootPriv)
+		s.replaceConn(row.ServerID, conn)
+		go conn.connectWithRetry()
+	}
+}
+
+func (s *Service) removeConnIfSame(serverID string, target *ServerConn) {
+	s.mu.Lock()
+	if s.conns[serverID] == target {
+		delete(s.conns, serverID)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) StationConfig() StationRuntimeConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	origins := append([]string(nil), s.cfg.AllowedOrigins...)
+	if origins == nil {
+		origins = []string{}
+	}
+	mediaHosts := append([]string(nil), s.cfg.AllowedMediaHosts...)
+	if mediaHosts == nil {
+		mediaHosts = []string{}
+	}
+	return StationRuntimeConfig{
+		DataDir:           s.cfg.DataDir,
+		Embedded:          s.cfg.Embedded,
+		AllowedOrigins:    origins,
+		TrustProxy:        s.cfg.TrustProxy,
+		AllowedMediaHosts: mediaHosts,
+		LANDiscovery:      s.lanActive,
+	}
+}
+
+func (s *Service) UpdateStationConfig(origins []string, trustProxy bool, mediaHosts []string) (StationRuntimeConfig, error) {
+	cleanOrigins := normalizeStringList(origins)
+	cleanMedia := normalizeStringList(mediaHosts)
+	s.mu.Lock()
+	s.cfg.AllowedOrigins = cleanOrigins
+	s.cfg.TrustProxy = trustProxy
+	s.cfg.AllowedMediaHosts = cleanMedia
+	cb := s.cfg.OnStationConfigSet
+	s.mu.Unlock()
+	view := s.StationConfig()
+	if cb != nil {
+		if err := cb(view); err != nil {
+			return view, err
+		}
+	}
+	return view, nil
+}
+
+func normalizeStringList(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, item := range in {
+		v := strings.TrimSpace(item)
+		if v == "" {
+			continue
+		}
+		lk := strings.ToLower(v)
+		if _, ok := seen[lk]; ok {
+			continue
+		}
+		seen[lk] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
 func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteCode, wsURLOverride string) (ServerView, error) {
 	payload, _, err := protocol.DecodeAndVerifyInviteCode(inviteCode)
 	if err != nil {
 		return ServerView{}, err
 	}
-	wsURL := wsURLOverride
-	if wsURL == "" {
-		wsURL = payload.AddressHint
+	rawWSURL := wsURLOverride
+	if rawWSURL == "" {
+		rawWSURL = payload.AddressHint
 	}
-	if wsURL == "" {
-		return ServerView{}, ErrInvalidConfig
+	wsURL, err := normalizeRelayWSURL(rawWSURL)
+	if err != nil {
+		return ServerView{}, err
 	}
 
 	serverID, err := s.resolveServerBindingID(ctx, payload.ServerPub, rootPub)
@@ -502,8 +671,10 @@ func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteC
 	}
 
 	conn := s.buildConn(serverID, wsURL, ed25519.PublicKey(payload.ServerPub), rootPriv)
+	s.replaceConn(serverID, conn)
 	pol, err := conn.ConnectOnce(ctx, payload.Token)
 	if err != nil {
+		s.removeConnIfSame(serverID, conn)
 		conn.Close()
 		return ServerView{}, err
 	}
@@ -521,11 +692,11 @@ func (s *Service) ConnectWithInvite(ctx context.Context, rootPub []byte, inviteC
 		CreatedMs:  s.clock().UnixMilli(),
 	}
 	if err := s.store.upsertServer(ctx, row); err != nil {
+		s.removeConnIfSame(serverID, conn)
 		conn.Close()
 		return ServerView{}, err
 	}
 
-	s.replaceConn(serverID, conn)
 	polCopy := pol
 	return ServerView{
 		ServerID:   row.ServerID,
@@ -543,29 +714,45 @@ func (s *Service) ConnectServer(ctx context.Context, serverID, wsURLOverride str
 	if err != nil {
 		return err
 	}
-	wsURL := wsURLOverride
-	if wsURL == "" {
-		wsURL = row.WSURL
+	rawWSURL := wsURLOverride
+	if rawWSURL == "" {
+		rawWSURL = row.WSURL
+	}
+	wsURL, err := normalizeRelayWSURL(rawWSURL)
+	if err != nil {
+		return err
 	}
 	rootPriv, err := s.loadRootPriv(ctx, row.RootPub)
 	if err != nil {
 		return err
 	}
 	conn := s.buildConn(serverID, wsURL, ed25519.PublicKey(row.ServerPub), rootPriv)
+	s.replaceConn(serverID, conn)
 	if _, err := conn.ConnectOnce(ctx, nil); err != nil {
-		conn.Close()
+		if wsURLOverride != "" && wsURL != row.WSURL {
+			row.WSURL = wsURL
+			_ = s.store.upsertServer(ctx, row)
+		}
+		go conn.connectWithRetry()
 		return err
+	}
+	changed := false
+	if wsURL != row.WSURL {
+		row.WSURL = wsURL
+		changed = true
 	}
 	if h := strings.TrimSpace(conn.HostServer()); h != "" && h != row.HostServer {
 		row.HostServer = h
-		_ = s.store.upsertServer(ctx, row)
+		changed = true
 	} else if row.HostServer == "" || (len(serverID) >= 12 && row.HostServer == serverID[:12]) {
 		if fb := fallbackHostFromURL(wsURL, serverID); fb != "" && fb != row.HostServer {
 			row.HostServer = fb
-			_ = s.store.upsertServer(ctx, row)
+			changed = true
 		}
 	}
-	s.replaceConn(serverID, conn)
+	if changed {
+		_ = s.store.upsertServer(ctx, row)
+	}
 	return nil
 }
 
@@ -603,6 +790,7 @@ func (s *Service) buildConn(serverID, wsURL string, serverPub ed25519.PublicKey,
 		writeTimeout:  DefaultWriteTimeout,
 		reconnectBase: s.cfg.ReconnectBase,
 		reconnectMax:  s.cfg.ReconnectMax,
+		tlsConfig:     s.tlsConfig,
 		onDelta: func(frame protocol.DeltaFrame) {
 			s.handleIncomingDelta(serverID, frame)
 		},
@@ -656,6 +844,11 @@ func (s *Service) handleIncomingEvent(serverID string, ev protocol.ServerEvent) 
 		var data protocol.SyncBridgeDataEvent
 		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
 			s.handleBridgeData(serverID, data)
+		}
+	case protocol.EventSyncBridgeClosed:
+		var data protocol.SyncBridgeClosedEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			s.handleBridgeClosed(data.OfferID)
 		}
 	case protocol.EventDMRequest:
 		var data protocol.DMRequestEvent

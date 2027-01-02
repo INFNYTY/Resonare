@@ -45,6 +45,33 @@ func (s *Service) Handler() http.Handler {
 		})
 	})
 
+	mux.HandleFunc("GET "+PathAPIStationConfig, func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
+		writeJSON(w, http.StatusOK, s.StationConfig())
+	})
+	mux.HandleFunc("PUT "+PathAPIStationConfig, func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminUser(w, r) {
+			return
+		}
+		var req struct {
+			AllowedOrigins    []string `json:"allowedOrigins"`
+			TrustProxy        bool     `json:"trustProxy"`
+			AllowedMediaHosts []string `json:"allowedMediaHosts"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		view, err := s.UpdateStationConfig(req.AllowedOrigins, req.TrustProxy, req.AllowedMediaHosts)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+
 	mux.HandleFunc("GET "+PathAPIWS, s.handleAPIWS)
 
 	mux.HandleFunc("GET "+PathAPIRoots, func(w http.ResponseWriter, r *http.Request) {
@@ -1285,6 +1312,7 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		writeSafeBlobHeaders(w, res.ContentType)
+		w.Header().Set("Cache-Control", "private, max-age=3600")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(res.Data)
 	})
@@ -1603,6 +1631,12 @@ func (s *Service) Handler() http.Handler {
 		writeJSON(w, http.StatusCreated, sess)
 	})
 	mux.HandleFunc("POST "+PathAPIAuthLogin, func(w http.ResponseWriter, r *http.Request) {
+		ipKey := requestClientIP(r)
+		now := s.clock()
+		if s.loginRate.isBlocked(ipKey, now) {
+			writeErr(w, http.StatusTooManyRequests, errTooManyLoginAttempts)
+			return
+		}
 		var req struct {
 			Username string `json:"username"`
 			Password string `json:"password"`
@@ -1613,9 +1647,11 @@ func (s *Service) Handler() http.Handler {
 		}
 		sess, err := s.LoginLocalUser(r.Context(), req.Username, req.Password)
 		if err != nil {
+			s.loginRate.recordFailure(ipKey, now)
 			writeErr(w, http.StatusUnauthorized, err)
 			return
 		}
+		s.loginRate.reset(ipKey)
 		writeJSON(w, http.StatusOK, sess)
 	})
 	mux.HandleFunc("POST "+PathAPIAuthLogout, func(w http.ResponseWriter, r *http.Request) {
@@ -1791,7 +1827,7 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		res, err := s.handleLANP2PPair(r.Context(), req)
+		res, err := s.handleLANP2PPair(r.Context(), req, r.RemoteAddr)
 		if err != nil {
 			writeErr(w, http.StatusUnauthorized, err)
 			return
@@ -1816,7 +1852,9 @@ func (s *Service) Handler() http.Handler {
 }
 
 func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
-	ws, err := websocket.Accept(w, r, nil)
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		OriginPatterns: s.wsOriginPatterns(r),
+	})
 	if err != nil {
 		return
 	}
@@ -1826,7 +1864,8 @@ func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
 	subID, evCh := s.bus.Subscribe()
 	defer s.bus.Unsubscribe(subID)
 
-	ctx := r.Context()
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1846,13 +1885,16 @@ func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
 				msg["type"] = "pong"
 				msg["serverTimeMs"] = time.Now().UnixMilli()
 				if out, err := json.Marshal(msg); err == nil {
-					wCtx, cancel := context.WithTimeout(ctx, DefaultWriteTimeout)
+					wCtx, wCancel := context.WithTimeout(ctx, DefaultWriteTimeout)
 					_ = ws.Write(wCtx, websocket.MessageText, out)
-					cancel()
+					wCancel()
 				}
 			}
 		}
 	}()
+
+	pingTicker := time.NewTicker(WSPingInterval)
+	defer pingTicker.Stop()
 
 	for {
 		select {
@@ -1862,6 +1904,13 @@ func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-done:
 			return
+		case <-pingTicker.C:
+			pCtx, pCancel := context.WithTimeout(ctx, WSPongTimeout)
+			err := ws.Ping(pCtx)
+			pCancel()
+			if err != nil {
+				return
+			}
 		case ev, ok := <-evCh:
 			if !ok {
 				return
@@ -1873,9 +1922,9 @@ func (s *Service) handleAPIWS(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			wCtx, cancel := context.WithTimeout(ctx, DefaultWriteTimeout)
+			wCtx, wCancel := context.WithTimeout(ctx, DefaultWriteTimeout)
 			err = ws.Write(wCtx, websocket.MessageText, out)
-			cancel()
+			wCancel()
 			if err != nil {
 				return
 			}

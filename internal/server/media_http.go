@@ -188,6 +188,14 @@ func (s *Server) handleMediaBlobPut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "media exceeds size limit", http.StatusRequestEntityTooLarge)
 		return
 	}
+	ct := t.ContentType
+	if ct == "" {
+		ct = r.Header.Get("Content-Type")
+	}
+	if err := s.cfg.MediaStore.Put(r.Context(), t.StorageKey, data, ct); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	updated, err := s.cfg.Store.UpdateMediaObjectByKey(r.Context(), t.StorageKey, int64(len(data)), "uploaded")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -195,14 +203,6 @@ func (s *Server) handleMediaBlobPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if !updated {
 		http.Error(w, "upload ticket already used or expired", http.StatusConflict)
-		return
-	}
-	ct := t.ContentType
-	if ct == "" {
-		ct = r.Header.Get("Content-Type")
-	}
-	if err := s.cfg.MediaStore.Put(r.Context(), t.StorageKey, data, ct); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusOK)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,6 +23,13 @@ import (
 	"github.com/INFNYTY/resonare/internal/server/store/sqlite"
 	"github.com/INFNYTY/resonare/pkg/protocol"
 )
+
+func envString(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
 
 func envBool(key string, fallback bool) bool {
 	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
@@ -57,42 +65,95 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 	return fallback
 }
 
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 func main() {
-	addr := flag.String("addr", server.DefaultListenAddr, "listen address")
-	host := flag.String("host", server.DefaultHostServer, "server domain identifier")
-	publicBaseURL := flag.String("public-url", os.Getenv("RESONARE_PUBLIC_URL"), "public HTTP base URL for local media tickets")
-	dbDriver := flag.String("db-driver", "sqlite", "database driver (sqlite or postgres)")
-	dsn := flag.String("dsn", "resonare-server.db", "database DSN or SQLite path")
-	mediaDir := flag.String("media-dir", os.Getenv("RESONARE_MEDIA_DIR"), "local media buffer directory")
-	adminToken := flag.String("admin-token", os.Getenv("RESONARE_ADMIN_TOKEN"), "admin panel API bearer token")
-	printInvite := flag.Int64("print-invite", 0, "create and print an invite code with max uses")
+	dataDir := flag.String("data-dir", envString("RESONARE_DATA_DIR", "./server-data"), "server data directory")
+	configPath := flag.String("config", envString("RESONARE_CONFIG", ""), "optional server.json config path")
+	addr := flag.String("addr", envString("RESONARE_ADDR", ""), "listen address")
+	host := flag.String("host", envString("RESONARE_HOST", ""), "server domain identifier")
+	publicBaseURL := flag.String("public-url", envString("RESONARE_PUBLIC_URL", ""), "public HTTP base URL for local media tickets")
+	dbDriver := flag.String("db-driver", envString("RESONARE_DB_DRIVER", ""), "database driver (sqlite or postgres)")
+	dsn := flag.String("dsn", envString("RESONARE_DSN", ""), "database DSN or SQLite path")
+	mediaDir := flag.String("media-dir", envString("RESONARE_MEDIA_DIR", ""), "local media buffer directory")
+	adminToken := flag.String("admin-token", envString("RESONARE_ADMIN_TOKEN", ""), "admin panel API bearer token")
+	printInvite := flag.Int64("print-invite", 0, "create and print an invite code with max uses and exit")
 	inviteAddr := flag.String("invite-addr", "", "optional ws/wss URL hint embedded in invite")
-	tlsCert := flag.String("tls-cert", "", "TLS certificate path")
-	tlsKey := flag.String("tls-key", "", "TLS key path")
+	tlsCert := flag.String("tls-cert", envString("RESONARE_TLS_CERT", ""), "TLS certificate path")
+	tlsKey := flag.String("tls-key", envString("RESONARE_TLS_KEY", ""), "TLS key path")
 	flag.Parse()
 
-	serverSeedHex := os.Getenv("RESONARE_SERVER_KEY")
-	masterKeyHex := os.Getenv("RESONARE_MASTER_KEY")
-	serverSeed, err := hex.DecodeString(serverSeedHex)
+	cfgFile := *configPath
+	if cfgFile == "" {
+		cfgFile = filepath.Join(*dataDir, "server.json")
+	}
+	fc, err := loadServerFileConfig(cfgFile)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	effectiveAddr := firstNonEmpty(*addr, fc.Addr, server.DefaultListenAddr)
+	effectiveHost := strings.ToLower(firstNonEmpty(*host, fc.Host, server.DefaultHostServer))
+	effectivePublicURL := firstNonEmpty(*publicBaseURL, fc.PublicBaseURL)
+	effectiveDriver := strings.ToLower(firstNonEmpty(*dbDriver, fc.DBDriver, "sqlite"))
+	effectiveDSN := firstNonEmpty(*dsn, fc.DSN)
+	if effectiveDSN == "" && effectiveDriver == "sqlite" {
+		effectiveDSN = filepath.Join(*dataDir, "resonare-server.db")
+	}
+	effectiveMediaDir := firstNonEmpty(*mediaDir, fc.MediaDir, filepath.Join(*dataDir, "media"))
+	effectiveTLSCert := firstNonEmpty(*tlsCert, fc.TLSCert)
+	effectiveTLSKey := firstNonEmpty(*tlsKey, fc.TLSKey)
+	if (effectiveTLSCert != "") != (effectiveTLSKey != "") {
+		log.Fatal("both -tls-cert and -tls-key must be provided together")
+	}
+
+	secrets, createdSecrets, err := ensureServerSecrets(
+		*dataDir,
+		strings.TrimSpace(os.Getenv("RESONARE_SERVER_KEY")),
+		strings.TrimSpace(os.Getenv("RESONARE_MASTER_KEY")),
+		strings.TrimSpace(*adminToken),
+	)
+	if err != nil {
+		log.Fatalf("init secrets: %v", err)
+	}
+	if createdSecrets {
+		log.Printf("initialized server secrets in %s", filepath.Join(*dataDir, "server-secrets.json"))
+		log.Printf("initial admin token: %s", secrets.AdminToken)
+	}
+
+	serverSeed, err := hex.DecodeString(secrets.ServerKeyHex)
 	if err != nil || len(serverSeed) != ed25519.SeedSize {
 		log.Fatal("RESONARE_SERVER_KEY must be a 32-byte hex seed")
 	}
-	masterKey, err := hex.DecodeString(masterKeyHex)
+	masterKey, err := hex.DecodeString(secrets.MasterKeyHex)
 	if err != nil || len(masterKey) != 32 {
 		log.Fatal("RESONARE_MASTER_KEY must be a 32-byte hex key")
+	}
+
+	if effectiveDriver == "sqlite" && filepath.Dir(effectiveDSN) != "" {
+		if err := os.MkdirAll(filepath.Dir(effectiveDSN), 0o700); err != nil {
+			log.Fatalf("create db dir: %v", err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	var st store.Store
-	switch *dbDriver {
+	switch effectiveDriver {
 	case "sqlite":
-		st, err = sqlite.Open(ctx, *dsn)
+		st, err = sqlite.Open(ctx, effectiveDSN)
 	case "postgres":
-		st, err = postgres.Open(ctx, *dsn)
+		st, err = postgres.Open(ctx, effectiveDSN)
 	default:
-		log.Fatalf("unsupported db driver: %s", *dbDriver)
+		log.Fatalf("unsupported db driver: %s", effectiveDriver)
 	}
 	if err != nil {
 		log.Fatalf("open store: %v", err)
@@ -101,20 +162,26 @@ func main() {
 
 	var mediaStore media.BlobStore
 	mediaMode := "none"
-	s3Endpoint := os.Getenv("RESONARE_S3_ENDPOINT")
-	s3Bucket := os.Getenv("RESONARE_S3_BUCKET")
+	s3Endpoint := firstNonEmpty(os.Getenv("RESONARE_S3_ENDPOINT"), fc.S3Endpoint)
+	s3Bucket := firstNonEmpty(os.Getenv("RESONARE_S3_BUCKET"), fc.S3Bucket)
+	s3AccessKey := firstNonEmpty(os.Getenv("RESONARE_S3_ACCESS_KEY"), fc.S3AccessKey)
+	s3SecretKey := firstNonEmpty(os.Getenv("RESONARE_S3_SECRET_KEY"), fc.S3SecretKey)
 	if s3Endpoint != "" && s3Bucket != "" {
+		if s3AccessKey == "" || s3SecretKey == "" {
+			log.Fatal("S3 storage requires both access key and secret key")
+		}
 		mediaStore = media.NewS3Store(media.S3Config{
-			Endpoint:       s3Endpoint,
-			PublicEndpoint: os.Getenv("RESONARE_S3_PUBLIC_ENDPOINT"),
-			Bucket:         s3Bucket,
-			Region:         os.Getenv("RESONARE_S3_REGION"),
-			AccessKey:      os.Getenv("RESONARE_S3_ACCESS_KEY"),
-			SecretKey:      os.Getenv("RESONARE_S3_SECRET_KEY"),
+			Endpoint:         s3Endpoint,
+			PublicEndpoint:   firstNonEmpty(os.Getenv("RESONARE_S3_PUBLIC_ENDPOINT"), fc.S3PublicEndpoint),
+			Bucket:           s3Bucket,
+			Region:           firstNonEmpty(os.Getenv("RESONARE_S3_REGION"), fc.S3Region),
+			AccessKey:        s3AccessKey,
+			SecretKey:        s3SecretKey,
+			VirtualHostStyle: envBool("RESONARE_S3_VIRTUAL_HOST", fc.S3VirtualHost),
 		})
 		mediaMode = "s3-direct"
-	} else if *mediaDir != "" {
-		mediaStore, err = media.NewLocalStore(*mediaDir)
+	} else if effectiveMediaDir != "" {
+		mediaStore, err = media.NewLocalStore(effectiveMediaDir)
 		if err != nil {
 			log.Fatalf("open local media store: %v", err)
 		}
@@ -143,8 +210,8 @@ func main() {
 	}
 
 	srv, err := server.New(server.Config{
-		HostServer:      *host,
-		PublicBaseURL:   *publicBaseURL,
+		HostServer:      effectiveHost,
+		PublicBaseURL:   effectivePublicURL,
 		ServerPrivKey:   ed25519.NewKeyFromSeed(serverSeed),
 		MasterKey:       masterKey,
 		Store:           st,
@@ -153,7 +220,7 @@ func main() {
 		BufferRetention: bufRet,
 		MediaRetention:  mediaRet,
 		InitialPolicy:   initialPol,
-		AdminToken:      *adminToken,
+		AdminToken:      secrets.AdminToken,
 		AdminUI:         embeddedAdminUI(),
 	})
 	if err != nil {
@@ -170,12 +237,14 @@ func main() {
 			log.Fatalf("create invite: %v", err)
 		}
 		fmt.Println(code)
+		return
 	}
 
 	httpSrv := &http.Server{
-		Addr:              *addr,
+		Addr:              effectiveAddr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	go func() {
 		<-ctx.Done()
@@ -184,9 +253,9 @@ func main() {
 		_ = httpSrv.Shutdown(shCtx)
 	}()
 
-	log.Printf("resonare-server listening on %s (host=%s, db=%s, media=%s)", *addr, *host, *dbDriver, mediaMode)
-	if *tlsCert != "" && *tlsKey != "" {
-		err = httpSrv.ListenAndServeTLS(*tlsCert, *tlsKey)
+	log.Printf("resonare-server listening on %s (host=%s, db=%s, media=%s, data=%s)", effectiveAddr, effectiveHost, effectiveDriver, mediaMode, *dataDir)
+	if effectiveTLSCert != "" && effectiveTLSKey != "" {
+		err = httpSrv.ListenAndServeTLS(effectiveTLSCert, effectiveTLSKey)
 	} else {
 		err = httpSrv.ListenAndServe()
 	}

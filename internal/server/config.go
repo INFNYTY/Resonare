@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/ed25519"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/INFNYTY/resonare/internal/server/hooks"
@@ -46,6 +47,10 @@ func (c *Config) ValidateAndNormalize() error {
 	if c.Store == nil {
 		return ErrMissingStore
 	}
+	if c.HostServer == "" {
+		c.HostServer = DefaultHostServer
+	}
+	c.HostServer = strings.ToLower(strings.TrimSpace(c.HostServer))
 	if c.HostServer == "" {
 		c.HostServer = DefaultHostServer
 	}

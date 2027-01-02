@@ -16,6 +16,10 @@ type Presigner interface {
 	PresignGet(key string, ttl time.Duration) (string, error)
 }
 
+type Statter interface {
+	Stat(ctx context.Context, key string) (int64, error)
+}
+
 type ConstrainedPresigner interface {
 	PresignPutWithMeta(key string, ttl time.Duration, contentLength int64, contentType string) (string, map[string]string, error)
 }

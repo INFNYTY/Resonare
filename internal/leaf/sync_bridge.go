@@ -31,6 +31,8 @@ type receiverOfferState struct {
 	channelID    [16]byte
 	providerLeaf []byte
 	sharedKey    []byte
+	inserted     int
+	lastErr      error
 	done         chan bridgeRecvResult
 }
 
@@ -185,19 +187,47 @@ func (s *Service) handleBridgeOpened(serverID string, ev protocol.SyncBridgeOpen
 			Object:       &obj,
 		})
 	}
-	batchBytes, err := protocol.MarshalCBOR(deltas)
-	if err != nil {
-		return
+	chunk := make([]protocol.DeltaFrame, 0, len(deltas))
+	seq := uint64(1)
+	flush := func() bool {
+		if len(chunk) == 0 {
+			return true
+		}
+		batchBytes, mErr := protocol.MarshalCBOR(chunk)
+		if mErr != nil {
+			return false
+		}
+		ct, sErr := crypto.SealXChaCha(key, batchBytes, ev.OfferID[:])
+		if sErr != nil {
+			return false
+		}
+		if callErr := conn.Call(ctx, protocol.MethodSyncBridgeRelay, protocol.SyncBridgeRelayParams{
+			OfferID:    ev.OfferID,
+			Ciphertext: ct,
+			Seq:        seq,
+		}, nil); callErr != nil {
+			return false
+		}
+		seq++
+		chunk = chunk[:0]
+		return true
 	}
-	ct, err := crypto.SealXChaCha(key, batchBytes, ev.OfferID[:])
-	if err != nil {
-		return
+	approxSize := 0
+	for _, d := range deltas {
+		raw, mErr := protocol.MarshalCBOR(d)
+		if mErr != nil {
+			continue
+		}
+		if len(chunk) > 0 && approxSize+len(raw) > SyncBridgeChunkBytes {
+			if !flush() {
+				break
+			}
+			approxSize = 0
+		}
+		chunk = append(chunk, d)
+		approxSize += len(raw)
 	}
-	_ = conn.Call(ctx, protocol.MethodSyncBridgeRelay, protocol.SyncBridgeRelayParams{
-		OfferID:    ev.OfferID,
-		Ciphertext: ct,
-		Seq:        1,
-	}, nil)
+	flush()
 	_ = conn.Call(ctx, protocol.MethodSyncBridgeClose, protocol.SyncBridgeCloseParams{
 		OfferID: ev.OfferID,
 	}, nil)
@@ -271,23 +301,32 @@ func (s *Service) AcceptSyncOffer(ctx context.Context, serverID string, receiver
 func (s *Service) handleBridgeData(serverID string, ev protocol.SyncBridgeDataEvent) {
 	s.bridges.mu.Lock()
 	state, ok := s.bridges.receivers[ev.OfferID]
+	var keyCopy []byte
 	if ok {
-		delete(s.bridges.receivers, ev.OfferID)
+		keyCopy = append([]byte(nil), state.sharedKey...)
 	}
 	s.bridges.mu.Unlock()
 	if !ok {
 		return
 	}
-	defer crypto.Zeroize(state.sharedKey)
+	defer crypto.Zeroize(keyCopy)
 
-	plain, err := crypto.OpenXChaCha(state.sharedKey, ev.Ciphertext, ev.OfferID[:])
+	plain, err := crypto.OpenXChaCha(keyCopy, ev.Ciphertext, ev.OfferID[:])
 	if err != nil {
-		state.done <- bridgeRecvResult{err: err}
+		s.bridges.mu.Lock()
+		if cur, still := s.bridges.receivers[ev.OfferID]; still && cur.lastErr == nil {
+			cur.lastErr = err
+		}
+		s.bridges.mu.Unlock()
 		return
 	}
 	var deltas []protocol.DeltaFrame
 	if err := protocol.UnmarshalCBOR(plain, &deltas); err != nil {
-		state.done <- bridgeRecvResult{err: err}
+		s.bridges.mu.Lock()
+		if cur, still := s.bridges.receivers[ev.OfferID]; still && cur.lastErr == nil {
+			cur.lastErr = err
+		}
+		s.bridges.mu.Unlock()
 		return
 	}
 	inserted := 0
@@ -300,5 +339,23 @@ func (s *Service) handleBridgeData(serverID string, ev protocol.SyncBridgeDataEv
 			inserted++
 		}
 	}
-	state.done <- bridgeRecvResult{inserted: inserted}
+	s.bridges.mu.Lock()
+	if cur, still := s.bridges.receivers[ev.OfferID]; still {
+		cur.inserted += inserted
+	}
+	s.bridges.mu.Unlock()
+}
+
+func (s *Service) handleBridgeClosed(offerID [16]byte) {
+	s.bridges.mu.Lock()
+	state, ok := s.bridges.receivers[offerID]
+	if ok {
+		delete(s.bridges.receivers, offerID)
+	}
+	s.bridges.mu.Unlock()
+	if !ok {
+		return
+	}
+	crypto.Zeroize(state.sharedKey)
+	state.done <- bridgeRecvResult{inserted: state.inserted, err: state.lastErr}
 }

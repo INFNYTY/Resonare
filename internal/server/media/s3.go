@@ -17,14 +17,15 @@ import (
 )
 
 type S3Config struct {
-	Endpoint       string
-	PublicEndpoint string
-	Bucket         string
-	Region         string
-	AccessKey      string
-	SecretKey      string
-	Client         *http.Client
-	Clock          func() time.Time
+	Endpoint         string
+	PublicEndpoint   string
+	Bucket           string
+	Region           string
+	AccessKey        string
+	SecretKey        string
+	VirtualHostStyle bool
+	Client           *http.Client
+	Clock            func() time.Time
 }
 
 type S3Store struct {
@@ -50,18 +51,29 @@ func NewS3Store(cfg S3Config) *S3Store {
 	return &S3Store{cfg: cfg}
 }
 
-func (s *S3Store) objectURL(key string) (string, error) {
+func (s *S3Store) buildObjectURL(base, key string) (string, error) {
 	if key == "" || strings.Contains(key, "..") || strings.ContainsAny(key, `/\`) {
 		return "", ErrInvalidKey
 	}
-	return s.cfg.Endpoint + "/" + rfc3986Escape(s.cfg.Bucket) + "/" + rfc3986Escape(key), nil
+	escKey := rfc3986Escape(key)
+	if !s.cfg.VirtualHostStyle {
+		return base + "/" + rfc3986Escape(s.cfg.Bucket) + "/" + escKey, nil
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return base + "/" + rfc3986Escape(s.cfg.Bucket) + "/" + escKey, nil
+	}
+	u.Host = s.cfg.Bucket + "." + u.Host
+	u.Path = strings.TrimRight(u.Path, "/") + "/" + escKey
+	return u.String(), nil
+}
+
+func (s *S3Store) objectURL(key string) (string, error) {
+	return s.buildObjectURL(s.cfg.Endpoint, key)
 }
 
 func (s *S3Store) publicObjectURL(key string) (string, error) {
-	if key == "" || strings.Contains(key, "..") || strings.ContainsAny(key, `/\`) {
-		return "", ErrInvalidKey
-	}
-	return s.cfg.PublicEndpoint + "/" + rfc3986Escape(s.cfg.Bucket) + "/" + rfc3986Escape(key), nil
+	return s.buildObjectURL(s.cfg.PublicEndpoint, key)
 }
 
 func rfc3986Escape(s string) string {
@@ -200,9 +212,9 @@ func (s *S3Store) PresignPutWithMeta(key string, ttl time.Duration, contentLengt
 		extra["content-length"] = cl
 		outHdrs["Content-Length"] = cl
 	}
-	if contentType != "" {
-		extra["content-type"] = contentType
-		outHdrs["Content-Type"] = contentType
+	if ct := strings.TrimSpace(contentType); ct != "" {
+		extra["content-type"] = ct
+		outHdrs["Content-Type"] = ct
 	}
 	u, err := s.presign(http.MethodPut, key, ttl, extra)
 	if err != nil {
@@ -351,4 +363,38 @@ func (s *S3Store) Delete(ctx context.Context, key string) error {
 		return fmt.Errorf("s3 delete failed: status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func (s *S3Store) Stat(ctx context.Context, key string) (int64, error) {
+	target, err := s.objectURL(key)
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	emptyHash := sha256.Sum256(nil)
+	s.sign(req, hex.EncodeToString(emptyHash[:]))
+
+	resp, err := s.cfg.Client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return 0, ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("s3 head failed: status %d", resp.StatusCode)
+	}
+	if resp.ContentLength >= 0 {
+		return resp.ContentLength, nil
+	}
+	if cl := strings.TrimSpace(resp.Header.Get("Content-Length")); cl != "" {
+		if n, parseErr := strconv.ParseInt(cl, 10, 64); parseErr == nil && n >= 0 {
+			return n, nil
+		}
+	}
+	return 0, nil
 }

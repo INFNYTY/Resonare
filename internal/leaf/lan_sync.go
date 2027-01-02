@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -172,6 +173,43 @@ func DecodeLANBeacon(raw []byte) (LANBeacon, error) {
 	return b, nil
 }
 
+func isLoopbackOrZeroIP(ip net.IP) bool {
+	return ip == nil || ip.IsLoopback() || ip.IsUnspecified()
+}
+
+func ipv4SubnetBroadcasts() []*net.UDPAddr {
+	var out []*net.UDPAddr
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagBroadcast == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || len(ipNet.Mask) != net.IPv4len {
+				continue
+			}
+			bcast := make(net.IP, net.IPv4len)
+			for i := 0; i < net.IPv4len; i++ {
+				bcast[i] = ip4[i] | ^ipNet.Mask[i]
+			}
+			out = append(out, &net.UDPAddr{IP: bcast})
+		}
+	}
+	return out
+}
+
 func (s *Service) StartLANDiscovery(ctx context.Context, port int, apiPort uint16) error {
 	if port <= 0 {
 		port = DefaultLANBroadcastPort
@@ -195,11 +233,19 @@ func (s *Service) StartLANDiscovery(ctx context.Context, port int, apiPort uint1
 		cancel()
 		return err
 	}
+	s.mu.Lock()
+	s.lanActive = true
+	s.mu.Unlock()
 	bcastAddr := &net.UDPAddr{IP: net.IPv4bcast, Port: port}
 	selfIDHex := hex.EncodeToString(instID[:])
 
 	go func() {
-		defer func() { _ = conn.Close() }()
+		defer func() {
+			s.mu.Lock()
+			s.lanActive = false
+			s.mu.Unlock()
+			_ = conn.Close()
+		}()
 		buf := make([]byte, 512)
 		for {
 			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
@@ -235,8 +281,12 @@ func (s *Service) StartLANDiscovery(ctx context.Context, port int, apiPort uint1
 		defer ticker.Stop()
 		send := func() {
 			raw, err := EncodeLANBeacon(instID, apiPort, s.clock().UnixMilli())
-			if err == nil {
-				_, _ = conn.WriteToUDP(raw, bcastAddr)
+			if err != nil {
+				return
+			}
+			_, _ = conn.WriteToUDP(raw, bcastAddr)
+			for _, sub := range ipv4SubnetBroadcasts() {
+				_, _ = conn.WriteToUDP(raw, &net.UDPAddr{IP: sub.IP, Port: port})
 			}
 		}
 		send()
@@ -334,7 +384,35 @@ func (s *Service) recordLANPairFailure() {
 	s.lan.mu.Unlock()
 }
 
-func (s *Service) handleLANP2PPair(ctx context.Context, req lanPairRequest) (lanPairResponse, error) {
+func resolvePeerInitiatorAddr(rawAddr, remoteAddr string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(rawAddr), "/")
+	remoteHost, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		remoteHost = strings.TrimSpace(remoteAddr)
+	}
+	remoteIP := net.ParseIP(remoteHost)
+	if trimmed == "" {
+		return ""
+	}
+	u, uErr := url.Parse(trimmed)
+	if uErr != nil || u.Hostname() == "" {
+		return trimmed
+	}
+	initHost := strings.ToLower(u.Hostname())
+	initIP := net.ParseIP(initHost)
+	if (initHost == "localhost" || isLoopbackOrZeroIP(initIP)) && remoteIP != nil && !isLoopbackOrZeroIP(remoteIP) {
+		port := u.Port()
+		if port != "" {
+			u.Host = net.JoinHostPort(remoteIP.String(), port)
+		} else {
+			u.Host = remoteIP.String()
+		}
+		return strings.TrimRight(u.String(), "/")
+	}
+	return trimmed
+}
+
+func (s *Service) handleLANP2PPair(ctx context.Context, req lanPairRequest, remoteAddr ...string) (lanPairResponse, error) {
 	s.lan.mu.Lock()
 	sess := s.lan.pairing
 	s.lan.mu.Unlock()
@@ -382,10 +460,14 @@ func (s *Service) handleLANP2PPair(ctx context.Context, req lanPairRequest) (lan
 	if label == "" {
 		label = req.InitiatorID
 	}
+	peerAddr := strings.TrimRight(req.InitiatorAddr, "/")
+	if len(remoteAddr) > 0 && remoteAddr[0] != "" {
+		peerAddr = resolvePeerInitiatorAddr(req.InitiatorAddr, remoteAddr[0])
+	}
 	if err := s.store.upsertPairedPeer(ctx, PairedPeerRow{
 		PeerID:    req.InitiatorID,
 		PeerPub:   initPub,
-		Addr:      strings.TrimRight(req.InitiatorAddr, "/"),
+		Addr:      peerAddr,
 		Label:     label,
 		CreatedMs: s.clock().UnixMilli(),
 	}); err != nil {
