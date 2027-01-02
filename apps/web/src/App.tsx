@@ -6,6 +6,7 @@ import { leafClient, type WsStatus } from "./client/leafClient";
 import { Logo } from "./components/Logo";
 import { NoticeStack } from "./components/NoticeStack";
 import { TooltipLayer } from "./components/TooltipLayer";
+import { WindowTitleBar } from "./components/WindowTitleBar";
 import { createTranslator } from "./i18n";
 import { chatStore } from "./store/chatStore";
 import { Workbench } from "./workbench/Workbench";
@@ -53,9 +54,11 @@ function ChatHost() {
   const snap = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot);
   const t = useMemo(() => createTranslator(snap.locale), [snap.locale]);
   const noticeEl = <NoticeStack notices={snap.notices} t={t} />;
+  const showTitleBar = Boolean(snap.shellSettings?.customTitleBar);
 
+  let body: React.ReactNode;
   if (!snap.initialized) {
-    return (
+    body = (
       <div className="app-onboarding">
         <div className="app-empty">
           <Logo size={42} />
@@ -63,41 +66,44 @@ function ChatHost() {
         </div>
       </div>
     );
-  }
-
-  if (snap.stationOffline || snap.showStationConnect) {
-    return (
+  } else if (snap.stationOffline || snap.showStationConnect) {
+    body = (
       <>
         <StationConnectView snap={snap} t={t} />
         {noticeEl}
       </>
     );
-  }
-
-  if (snap.authEnabled && !snap.authenticated) {
-    return (
+  } else if (snap.authEnabled && !snap.authenticated) {
+    body = (
       <>
         <LeafLoginView snap={snap} t={t} />
         {noticeEl}
       </>
     );
-  }
-
-  if (snap.servers.length === 0) {
-    return (
+  } else if (snap.servers.length === 0) {
+    body = (
       <>
         <OnboardingView snap={snap} t={t} />
         <Modals snap={snap} t={t} />
         {noticeEl}
       </>
     );
+  } else {
+    body = (
+      <>
+        <ChatWorkspace snap={snap} t={t} />
+        {noticeEl}
+      </>
+    );
   }
 
+  if (!showTitleBar) return <>{body}</>;
+
   return (
-    <>
-      <ChatWorkspace snap={snap} t={t} />
-      {noticeEl}
-    </>
+    <div className="app-desktop-frame">
+      <WindowTitleBar t={t} />
+      <div className="app-desktop-body">{body}</div>
+    </div>
   );
 }
 

@@ -290,6 +290,11 @@ export function CardComposerModal({ snap, t }: CardComposerModalProps) {
         {!showSyncOffer && filtered.length === 0 && (
           <div className="app-empty-compact">{t("cardModal.empty")}</div>
         )}
+        {templates.length === 0 && packFilter !== "system" && (
+          <div className="app-muted" style={{ fontSize: 12, padding: "4px 2px" }}>
+            {t("cardModal.noCustomHint")}
+          </div>
+        )}
       </div>
     </>
   );

@@ -1,6 +1,6 @@
 import type { ThemeMode } from "../client/leafClient";
 import type { Locale } from "../i18n";
-import { BUILTIN_STYLE_PACKS, OFFICIAL_PACK_ID } from "../stylepacks/builtins";
+import { BUILTIN_STYLE_PACKS, OFFICIAL_PACK_ID, RETIRED_BUILTIN_PACK_IDS } from "../stylepacks/builtins";
 import { applyResolvedVars, resolveStylePacks, type ResolvedStyleState } from "../stylepacks/resolver";
 import type { InstalledStylePack, SingularSlotName, StylePackManifest } from "../stylepacks/types";
 
@@ -46,6 +46,7 @@ export interface LeafView {
   displayName: string;
   revision: number;
   createdMs: number;
+  registeredServers: string[];
 }
 
 export interface ServerView {
@@ -67,6 +68,10 @@ export interface ChannelView {
   title: string;
   leafPub: string;
   ownerLeaf?: string;
+  joinPolicy?: string;
+  allowSameRoot?: boolean;
+  hasJoinToken?: boolean;
+  savedJoinToken?: string;
   lastSeq: number;
 }
 
@@ -210,6 +215,8 @@ export interface PendingAttachment {
 
 export type AppTab = "chats" | "moments" | "contacts" | "me";
 
+export type ThemePreference = "system" | "light" | "dark";
+
 export interface ShellSettings {
   shell: boolean;
   mode: "embedded" | "remote";
@@ -220,6 +227,7 @@ export interface ShellSettings {
   closeToTray: boolean;
   supportsTray: boolean;
   supportsAutostart: boolean;
+  customTitleBar?: boolean;
 }
 
 export interface StationRuntimeConfig {
@@ -248,6 +256,7 @@ export interface ChatSnapshot {
   currentUser: LocalUserView | null;
   localUsers: LocalUserView[];
   theme: ThemeMode;
+  themePreference: ThemePreference;
   locale: Locale;
   roots: RootView[];
   leaves: LeafView[];
@@ -345,6 +354,9 @@ function mergeStylePacks(
     byId.set(bp.packId, { ...bp, manifest: bp.manifest });
   }
   for (const row of persisted) {
+    if (RETIRED_BUILTIN_PACK_IDS.has(row.packId)) {
+      continue;
+    }
     try {
       const manifest = JSON.parse(row.manifestJson) as StylePackManifest;
       const existing = byId.get(row.packId);
@@ -449,9 +461,20 @@ function getStoredLeafToken(): string {
   }
 }
 
-function getStoredTheme(): ThemeMode {
+function getStoredThemePreference(): ThemePreference {
   try {
-    return localStorage.getItem(LEAF_THEME_KEY) === "dark" ? "dark" : "light";
+    const val = localStorage.getItem(LEAF_THEME_KEY);
+    if (val === "light" || val === "dark" || val === "system") return val;
+    return "system";
+  } catch {
+    return "system";
+  }
+}
+
+function resolveThemeMode(pref: ThemePreference): ThemeMode {
+  if (pref === "light" || pref === "dark") return pref;
+  try {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   } catch {
     return "light";
   }
@@ -571,10 +594,23 @@ class ChatStore {
         void this.logout();
       }
     };
-    const theme = getStoredTheme();
+    const themePreference = getStoredThemePreference();
+    const theme = resolveThemeMode(themePreference);
     const locale = getStoredLocale();
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = locale;
+    try {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      mq.addEventListener("change", () => {
+        if (this.state.themePreference !== "system") return;
+        const nextMode = resolveThemeMode("system");
+        document.documentElement.dataset.theme = nextMode;
+        const resolved = this.applyStyles(this.state.stylePacks, this.state.styleSlotPrefs, nextMode);
+        this.emit({ theme: nextMode, resolvedStyle: resolved });
+      });
+    } catch {
+      void 0;
+    }
     const initialResolved = resolveStylePacks(BUILTIN_STYLE_PACKS, {}, theme);
     this.state = {
       initialized: false,
@@ -593,6 +629,7 @@ class ChatStore {
       currentUser: null,
       localUsers: [],
       theme,
+      themePreference,
       locale,
       roots: [],
       leaves: [],
@@ -738,16 +775,21 @@ class ChatStore {
     this.pushNotice("error", classified.message, classified.detail, onRetry);
   };
 
-  toggleTheme = () => {
-    const next: ThemeMode = this.state.theme === "light" ? "dark" : "light";
+  setThemePreference = (pref: ThemePreference) => {
+    const next = resolveThemeMode(pref);
     document.documentElement.dataset.theme = next;
     try {
-      localStorage.setItem(LEAF_THEME_KEY, next);
+      localStorage.setItem(LEAF_THEME_KEY, pref);
     } catch {
       void 0;
     }
     const resolved = this.applyStyles(this.state.stylePacks, this.state.styleSlotPrefs, next);
-    this.emit({ theme: next, resolvedStyle: resolved });
+    this.emit({ theme: next, themePreference: pref, resolvedStyle: resolved });
+  };
+
+  toggleTheme = () => {
+    const next: ThemePreference = this.state.theme === "light" ? "dark" : "light";
+    this.setThemePreference(next);
   };
 
   toggleLocale = () => {
@@ -1349,6 +1391,35 @@ class ChatStore {
       if (sid && cid) void this.loadChannelData(sid, cid);
       return;
     }
+    if (type === "channel.updated" || type === "channel.invited") {
+      void this.refreshAll();
+      return;
+    }
+    if (type === "channel.deleted") {
+      const sid = String(data.serverId ?? "");
+      const cid = String(data.channelId ?? "");
+      if (sid && cid) {
+        const key = channelKey(sid, cid);
+        const nextMsgs = { ...this.state.messagesByChannel };
+        const nextMembers = { ...this.state.membersByChannel };
+        const nextUnread = { ...this.state.unreadByChannel };
+        const nextMentions = { ...this.state.unreadMentionsByChannel };
+        delete nextMsgs[key];
+        delete nextMembers[key];
+        delete nextUnread[key];
+        delete nextMentions[key];
+        this.emit({
+          channels: this.state.channels.filter((c) => !(c.serverId === sid && c.channelId === cid)),
+          messagesByChannel: nextMsgs,
+          membersByChannel: nextMembers,
+          unreadByChannel: nextUnread,
+          unreadMentionsByChannel: nextMentions,
+          activeChannelId: this.state.activeChannelId === cid ? "" : this.state.activeChannelId,
+          inspectorOpen: this.state.activeChannelId === cid ? false : this.state.inspectorOpen,
+        });
+      }
+      return;
+    }
     if (type === "message.retracted") {
       const sid = String(data.serverId ?? "");
       const cid = String(data.channelId ?? "");
@@ -1732,22 +1803,39 @@ class ChatStore {
     return root;
   };
 
-  createLeaf = async (rootPub: string, label: string, displayName: string) => {
+  createLeaf = async (rootPub: string, label: string, displayName: string, autoRegisterServerId?: string) => {
     const leaf = await apiJSON<LeafView>("/api/leaves", {
       method: "POST",
-      body: JSON.stringify({ rootPub, label, displayName }),
+      body: JSON.stringify({
+        rootPub,
+        label,
+        displayName,
+        autoRegisterServerId: autoRegisterServerId || "",
+      }),
     });
+    const normalized: LeafView = {
+      ...leaf,
+      registeredServers: leaf.registeredServers ?? [],
+    };
     this.emit({
-      leaves: [...this.state.leaves, leaf],
-      activeLeafPub: this.state.activeLeafPub || leaf.leafPub,
+      leaves: [...this.state.leaves, normalized],
+      activeLeafPub: this.state.activeLeafPub || normalized.leafPub,
     });
-    return leaf;
+    return normalized;
   };
 
   registerLeaf = async (serverId: string, leafPub: string) => {
     await apiJSON("/api/leaves/register", {
       method: "POST",
       body: JSON.stringify({ serverId, leafPub }),
+    });
+    this.emit({
+      leaves: this.state.leaves.map((l) => {
+        if (l.leafPub !== leafPub) return l;
+        const regs = l.registeredServers ?? [];
+        if (regs.includes(serverId)) return l;
+        return { ...l, registeredServers: [...regs, serverId] };
+      }),
     });
   };
 
@@ -1782,10 +1870,35 @@ class ChatStore {
     await this.refreshServers();
   };
 
-  createChannel = async (serverId: string, leafPub: string, slug: string, kind: string, title: string) => {
-    const res = await apiJSON<{ channelId: string; hostServer: string; slug: string; ownerLeaf?: string; joinToken?: string }>("/api/channels", {
+  createChannel = async (
+    serverId: string,
+    leafPub: string,
+    slug: string,
+    kind: string,
+    title: string,
+    opts?: { joinPolicy?: string; allowSameRoot?: boolean; joinToken?: string },
+  ) => {
+    const res = await apiJSON<{
+      channelId: string;
+      hostServer: string;
+      slug: string;
+      ownerLeaf?: string;
+      joinToken?: string;
+      joinPolicy?: string;
+      allowSameRoot?: boolean;
+      hasJoinToken?: boolean;
+    }>("/api/channels", {
       method: "POST",
-      body: JSON.stringify({ serverId, leafPub, slug, kind, title }),
+      body: JSON.stringify({
+        serverId,
+        leafPub,
+        slug,
+        kind,
+        title,
+        joinPolicy: opts?.joinPolicy ?? "",
+        allowSameRoot: Boolean(opts?.allowSameRoot),
+        joinToken: opts?.joinToken ?? "",
+      }),
     });
     await this.refreshAll();
     if (kind === "personal") {
@@ -1796,6 +1909,84 @@ class ChatStore {
       await this.syncChannel(serverId, res.channelId).catch(() => undefined);
     }
     return res;
+  };
+
+  updateChannel = async (
+    serverId: string,
+    channelId: string,
+    actorLeaf: string,
+    opts: { title?: string; joinPolicy?: string; allowSameRoot?: boolean; rotateToken?: boolean; joinToken?: string },
+  ) => {
+    const res = await apiJSON<{
+      channelId: string;
+      title: string;
+      joinPolicy: string;
+      allowSameRoot: boolean;
+      hasJoinToken: boolean;
+      joinToken?: string;
+    }>("/api/channels/update", {
+      method: "POST",
+      body: JSON.stringify({ serverId, channelId, actorLeaf, ...opts }),
+    });
+    await this.refreshAll();
+    return res;
+  };
+
+  inviteToChannel = async (serverId: string, channelId: string, actorLeaf: string, targetLeaf: string) => {
+    await apiJSON("/api/channels/invite", {
+      method: "POST",
+      body: JSON.stringify({ serverId, channelId, actorLeaf, targetLeaf }),
+    });
+    await this.loadChannelData(serverId, channelId);
+    await this.refreshAll();
+  };
+
+  deleteChannel = async (serverId: string, channelId: string, actorLeaf: string) => {
+    await apiJSON("/api/channels/delete", {
+      method: "POST",
+      body: JSON.stringify({ serverId, channelId, actorLeaf }),
+    });
+    const key = channelKey(serverId, channelId);
+    const nextMsgs = { ...this.state.messagesByChannel };
+    const nextMembers = { ...this.state.membersByChannel };
+    const nextUnread = { ...this.state.unreadByChannel };
+    const nextMentions = { ...this.state.unreadMentionsByChannel };
+    delete nextMsgs[key];
+    delete nextMembers[key];
+    delete nextUnread[key];
+    delete nextMentions[key];
+    this.emit({
+      channels: this.state.channels.filter((c) => !(c.serverId === serverId && c.channelId === channelId)),
+      messagesByChannel: nextMsgs,
+      membersByChannel: nextMembers,
+      unreadByChannel: nextUnread,
+      unreadMentionsByChannel: nextMentions,
+      activeChannelId: this.state.activeChannelId === channelId ? "" : this.state.activeChannelId,
+      inspectorOpen: false,
+    });
+    await this.refreshAll();
+  };
+
+  joinChannelWithLeaf = async (ch: ChannelView, leafPub: string, token = "") => {
+    await apiJSON("/api/channels/join", {
+      method: "POST",
+      body: JSON.stringify({
+        serverId: ch.serverId,
+        leafPub,
+        channelId: ch.channelId,
+        hostServer: ch.hostServer,
+        slug: ch.slug,
+        kind: ch.kind,
+        title: ch.title,
+        ownerLeaf: ch.ownerLeaf ?? "",
+        joinPolicy: ch.joinPolicy ?? "",
+        allowSameRoot: Boolean(ch.allowSameRoot),
+        hasJoinToken: Boolean(ch.hasJoinToken),
+        token: token.trim(),
+      }),
+    });
+    await this.loadChannelData(ch.serverId, ch.channelId);
+    await this.refreshAll();
   };
 
   resolveAndJoinChannel = async (
@@ -1809,7 +2000,8 @@ class ChatStore {
     let cleanToken = token.trim();
     if (!cleanToken && cleanAddr.startsWith("rson://")) {
       try {
-        cleanToken = new URL(cleanAddr).searchParams.get("t")?.trim() ?? "";
+        const params = new URL(cleanAddr).searchParams;
+        cleanToken = (params.get("k") ?? params.get("t") ?? "").trim();
       } catch {
         cleanToken = "";
       }
@@ -1824,6 +2016,9 @@ class ChatStore {
       kind: string;
       title: string;
       ownerLeaf?: string;
+      joinPolicy?: string;
+      allowSameRoot?: boolean;
+      hasJoinToken?: boolean;
     }>("/api/channels/resolve", {
       method: "POST",
       body: JSON.stringify({ serverId, address: cleanAddr, token: cleanToken }),
@@ -1842,6 +2037,9 @@ class ChatStore {
         kind: info.kind,
         title: info.title,
         ownerLeaf: info.ownerLeaf ?? "",
+        joinPolicy: info.joinPolicy ?? "",
+        allowSameRoot: Boolean(info.allowSameRoot),
+        hasJoinToken: Boolean(info.hasJoinToken),
         token: cleanToken,
       }),
     });

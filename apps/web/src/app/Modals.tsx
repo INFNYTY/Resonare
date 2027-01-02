@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { copyTextSafe } from "../utils/clipboard";
+import { ContactCardShareBox } from "../components/ContactCardShareBox";
 import { CustomSelect } from "../components/CustomSelect";
 import {
   IconBack,
@@ -411,6 +412,9 @@ function ChannelModal({ snap, t }: ModalsProps) {
   const [showCustomSlug, setShowCustomSlug] = useState(false);
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState("public");
+  const [joinPolicy, setJoinPolicy] = useState<"token" | "invite_only">("token");
+  const [customToken, setCustomToken] = useState("");
+  const [allowSameRoot, setAllowSameRoot] = useState(true);
   const [bindLeaf, setBindLeaf] = useState(snap.activeLeafPub || snap.leaves[0]?.leafPub || "");
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
@@ -418,7 +422,7 @@ function ChannelModal({ snap, t }: ModalsProps) {
   const [createdSlug, setCreatedSlug] = useState("");
   const [createdHost, setCreatedHost] = useState("");
   const [busy, setBusy] = useState(false);
-  const customSlugPresence = usePresence(showCustomSlug && kind === "public", 160);
+  const customSlugPresence = usePresence(showCustomSlug, 160);
 
   const activeSrv = snap.servers.find((s) => s.serverId === snap.activeServerId);
   const availableLeaves = activeSrv
@@ -448,7 +452,7 @@ function ChannelModal({ snap, t }: ModalsProps) {
   const handleCreate = async () => {
     const cleanTitle = title.trim();
     if (!cleanTitle || !snap.activeServerId || !effectiveLeaf) return;
-    const finalSlug = kind === "public" && slugEdited ? slug.trim() : (kind === "public" ? slugifyTitle(cleanTitle) : "");
+    const finalSlug = slugEdited ? slug.trim() : (kind === "public" ? slugifyTitle(cleanTitle) : "");
     setBusy(true);
     try {
       const res = await chatStore.createChannel(
@@ -457,6 +461,13 @@ function ChannelModal({ snap, t }: ModalsProps) {
         finalSlug,
         kind,
         cleanTitle,
+        kind === "private"
+          ? {
+              joinPolicy,
+              allowSameRoot,
+              joinToken: joinPolicy === "token" ? customToken.trim() : "",
+            }
+          : undefined,
       );
       if (res.joinToken) {
         setCreatedToken(res.joinToken);
@@ -578,29 +589,69 @@ function ChannelModal({ snap, t }: ModalsProps) {
                   placeholder={titlePlaceholder}
                 />
               </div>
-              {kind === "public" && (
-                <>
-                  <button type="button" className="app-disclosure-btn" onClick={() => setShowCustomSlug((v) => !v)}>
-                    <IconChevronRight size={14} className={showCustomSlug ? "app-chevron-down" : ""} />
-                    <span>{t("channelModal.customSlugToggle")}</span>
-                  </button>
-                  {customSlugPresence.mounted && (
-                    <div className={`app-disclosure-panel ${customSlugPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
-                      <div className="app-field">
-                        <label className="app-label">{t("channelModal.slug")}</label>
-                        <input
-                          className="app-input rsr-mono"
-                          value={slug}
-                          onChange={(e) => {
-                            setSlugEdited(true);
-                            setSlug(e.target.value);
-                          }}
-                          placeholder="ai.agents"
-                        />
-                      </div>
+              <button type="button" className="app-disclosure-btn" onClick={() => setShowCustomSlug((v) => !v)}>
+                <IconChevronRight size={14} className={showCustomSlug ? "app-chevron-down" : ""} />
+                <span>{t("channelModal.customSlugToggle")}</span>
+              </button>
+              {customSlugPresence.mounted && (
+                <div className={`app-disclosure-panel ${customSlugPresence.state === "exit" ? "app-reveal-exit" : ""}`}>
+                  <div className="app-field">
+                    <label className="app-label">{t("channelModal.slug")}</label>
+                    <input
+                      className="app-input rsr-mono"
+                      value={slug}
+                      onChange={(e) => {
+                        setSlugEdited(true);
+                        setSlug(e.target.value);
+                      }}
+                      placeholder="core-team"
+                    />
+                    <span className="app-muted" style={{ fontSize: 11.5 }}>{t("channelModal.slugHint")}</span>
+                  </div>
+                </div>
+              )}
+              {kind === "private" && (
+                <section className="app-inspector-section">
+                  <div className="app-field">
+                    <label className="app-label">{t("channelModal.joinPolicyLabel")}</label>
+                    <div className="app-segmented">
+                      <button
+                        type="button"
+                        className={`app-seg-btn ${joinPolicy === "token" ? "app-seg-btn-active" : ""}`}
+                        onClick={() => setJoinPolicy("token")}
+                      >
+                        {t("channelPolicy.token")}
+                      </button>
+                      <button
+                        type="button"
+                        className={`app-seg-btn ${joinPolicy === "invite_only" ? "app-seg-btn-active" : ""}`}
+                        onClick={() => setJoinPolicy("invite_only")}
+                      >
+                        {t("channelPolicy.inviteOnly")}
+                      </button>
+                    </div>
+                  </div>
+                  {joinPolicy === "token" && (
+                    <div className="app-field">
+                      <label className="app-label">{t("channelModal.customTokenLabel")}</label>
+                      <input
+                        className="app-input rsr-mono"
+                        value={customToken}
+                        onChange={(e) => setCustomToken(e.target.value)}
+                        placeholder={t("channelModal.customTokenPlaceholder")}
+                      />
+                      <span className="app-muted" style={{ fontSize: 11.5 }}>{t("channelPolicy.tokenHashNote")}</span>
                     </div>
                   )}
-                </>
+                  <label className="app-check-row">
+                    <input
+                      type="checkbox"
+                      checked={allowSameRoot}
+                      onChange={(e) => setAllowSameRoot(e.target.checked)}
+                    />
+                    <span>{t("channelPolicy.allowSameRoot")}</span>
+                  </label>
+                </section>
               )}
               <div className="app-wizard-actions">
                 <button type="button" className="rsr-btn app-btn-lg" onClick={() => goStep(0)}>
@@ -622,7 +673,7 @@ function ChannelModal({ snap, t }: ModalsProps) {
 
           {step === 2 && (() => {
             const fullLink = createdSlug && createdHost
-              ? `rson://ch/${createdSlug}@${createdHost}?t=${encodeURIComponent(createdToken)}`
+              ? `rson://ch/${createdSlug}@${createdHost}?k=${encodeURIComponent(createdToken)}`
               : createdToken;
             return (
               <div className="app-wizard-slide">
@@ -635,6 +686,7 @@ function ChannelModal({ snap, t }: ModalsProps) {
                 <div className="app-inspector-section">
                   <div className="app-inspector-label">{t("channelModal.createdToken")}</div>
                   <code className="rsr-mono" style={{ wordBreak: "break-all" }}>{createdToken}</code>
+                  <span className="app-muted" style={{ fontSize: 11.5 }}>{t("channelPolicy.tokenHashNote")}</span>
                 </div>
                 {createdSlug && createdHost && (
                   <div className="app-inspector-section">
@@ -684,11 +736,11 @@ function ChannelModal({ snap, t }: ModalsProps) {
         <div className="app-wizard-slide">
           <div className="app-field">
             <label className="app-label">{t("channelModal.joinAddress")}</label>
-            <input className="app-input" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="#ai.agents" />
+            <input className="app-input" value={address} onChange={(e) => setAddress(e.target.value)} placeholder={t("channelModal.joinAddressPlaceholder")} />
           </div>
           <div className="app-field">
             <label className="app-label">{t("channelModal.joinToken")}</label>
-            <input className="app-input rsr-mono" value={token} onChange={(e) => setToken(e.target.value)} />
+            <input className="app-input rsr-mono" value={token} onChange={(e) => setToken(e.target.value)} placeholder={t("channelModal.joinTokenPlaceholder")} />
           </div>
           <button
             type="button"
@@ -827,16 +879,23 @@ function IdentityModal({ snap, t }: ModalsProps) {
   const [addingForRoot, setAddingForRoot] = useState<string | null>(null);
   const [leafLabel, setLeafLabel] = useState("");
   const [leafName, setLeafName] = useState("");
-  const [cardOut, setCardOut] = useState("");
+  const [autoReg, setAutoReg] = useState(true);
+  const [cardOut, setCardOut] = useState<{ card: string; displayName: string; leafPub: string; hostServer: string } | null>(null);
   const [editingLeaf, setEditingLeaf] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
 
   const canCreateRoot = !snap.authEnabled || snap.currentUser?.role === "admin";
+  const activeSrv = snap.servers.find((s) => s.serverId === snap.activeServerId);
 
-  const handleExportCard = async (leafPub: string) => {
+  const handleExportCard = async (leafPub: string, displayName: string) => {
     try {
       const card = await chatStore.exportContactCard(snap.activeServerId, leafPub, "");
-      setCardOut(card);
+      setCardOut({
+        card,
+        displayName,
+        leafPub,
+        hostServer: activeSrv?.hostServer ?? "",
+      });
     } catch (err) {
       chatStore.showError(err);
     }
@@ -862,6 +921,7 @@ function IdentityModal({ snap, t }: ModalsProps) {
       {snap.roots.map((r) => {
         const childLeaves = snap.leaves.filter((l) => l.rootPub === r.rootPub);
         const isAdding = addingForRoot === r.rootPub;
+        const canAutoRegHere = Boolean(activeSrv && activeSrv.connected && activeSrv.rootPub === r.rootPub);
         return (
           <section key={r.rootPub} className="app-inspector-section">
             <div className="app-between" style={{ flexWrap: "wrap", gap: 6 }}>
@@ -879,89 +939,123 @@ function IdentityModal({ snap, t }: ModalsProps) {
                   setAddingForRoot(isAdding ? null : r.rootPub);
                   setLeafLabel("");
                   setLeafName("");
+                  setAutoReg(true);
                 }}
               >
                 {isAdding ? t("common.cancel") : t("onboarding.createLeaf")}
               </button>
             </div>
 
-            {childLeaves.map((l) => (
-              <div key={l.leafPub} className="app-member-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
-                <div className="app-between" style={{ fontSize: 13, gap: 8, flexWrap: "wrap" }}>
-                  <div style={{ minWidth: 0 }}>
-                    <strong>{l.displayName}</strong> <span style={{ color: "var(--rsr-text-muted)" }}>({l.label})</span>
-                    <div className="rsr-mono" data-tooltip={l.leafPub} style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>
-                      {l.leafPub.slice(0, 18)}
+            {childLeaves.map((l) => {
+              const isRegistered = Boolean(snap.activeServerId && (l.registeredServers ?? []).includes(snap.activeServerId));
+              return (
+                <div key={l.leafPub} className="app-member-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+                  <div className="app-between" style={{ fontSize: 13, gap: 8, flexWrap: "wrap" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="app-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <strong>{l.displayName}</strong>
+                        <span style={{ color: "var(--rsr-text-muted)" }}>({l.label})</span>
+                        {!activeSrv ? (
+                          <span className="rsr-badge">{t("identityModal.statusNoRelay")}</span>
+                        ) : isRegistered ? (
+                          <span className="rsr-badge rsr-badge-ok">{t("identityModal.statusRegistered")}</span>
+                        ) : (
+                          <span className="rsr-badge rsr-badge-warn">{t("identityModal.statusUnregistered")}</span>
+                        )}
+                      </div>
+                      <div className="rsr-mono" data-tooltip={l.leafPub} style={{ fontSize: 11, color: "var(--rsr-text-muted)" }}>
+                        {l.leafPub.slice(0, 18)}
+                      </div>
+                    </div>
+                    <div className="app-row" style={{ gap: 4 }}>
+                      {snap.activeServerId && (
+                        <>
+                          <button
+                            type="button"
+                            className="rsr-btn app-btn-sm"
+                            onClick={() => {
+                              if (editingLeaf === l.leafPub) {
+                                setEditingLeaf(null);
+                              } else {
+                                setEditingLeaf(l.leafPub);
+                                setEditName(l.displayName);
+                              }
+                            }}
+                          >
+                            {t("identityModal.rename")}
+                          </button>
+                          {!isRegistered && (
+                            <button
+                              type="button"
+                              className="rsr-btn rsr-btn-accent app-btn-sm"
+                              onClick={() => void chatStore.registerLeaf(snap.activeServerId, l.leafPub).then(() => chatStore.showToast(t("toast.registered"))).catch(chatStore.showError)}
+                            >
+                              {t("identityModal.register")}
+                            </button>
+                          )}
+                          <button type="button" className="rsr-btn app-btn-sm" onClick={() => void handleExportCard(l.leafPub, l.displayName)}>
+                            {t("identityModal.exportCard")}
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
-                  <div className="app-row" style={{ gap: 4 }}>
-                    {snap.activeServerId && (
-                      <>
-                        <button
-                          type="button"
-                          className="rsr-btn app-btn-sm"
-                          onClick={() => {
-                            if (editingLeaf === l.leafPub) {
-                              setEditingLeaf(null);
-                            } else {
-                              setEditingLeaf(l.leafPub);
-                              setEditName(l.displayName);
-                            }
-                          }}
-                        >
-                          {t("identityModal.rename")}
-                        </button>
-                        <button
-                          type="button"
-                          className="rsr-btn app-btn-sm"
-                          onClick={() => void chatStore.registerLeaf(snap.activeServerId, l.leafPub).then(() => chatStore.showToast(t("toast.registered"))).catch(chatStore.showError)}
-                        >
-                          {t("identityModal.register")}
-                        </button>
-                        <button type="button" className="rsr-btn app-btn-sm" onClick={() => void handleExportCard(l.leafPub)}>
-                          {t("identityModal.exportCard")}
-                        </button>
-                      </>
-                    )}
-                  </div>
+                  {editingLeaf === l.leafPub && (
+                    <div className="app-rename-row">
+                      <input
+                        className="app-input"
+                        style={{ flex: 1 }}
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && editName.trim()) void handleRename(l.leafPub);
+                        }}
+                      />
+                      <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!editName.trim()} onClick={() => void handleRename(l.leafPub)}>
+                        {t("common.save")}
+                      </button>
+                      <button type="button" className="rsr-btn app-btn-sm" onClick={() => setEditingLeaf(null)}>
+                        {t("common.cancel")}
+                      </button>
+                    </div>
+                  )}
                 </div>
-                {editingLeaf === l.leafPub && (
-                  <div className="app-rename-row">
-                    <input
-                      className="app-input"
-                      style={{ flex: 1 }}
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && editName.trim()) void handleRename(l.leafPub);
-                      }}
-                    />
-                    <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={!editName.trim()} onClick={() => void handleRename(l.leafPub)}>
-                      {t("common.save")}
-                    </button>
-                    <button type="button" className="rsr-btn app-btn-sm" onClick={() => setEditingLeaf(null)}>
-                      {t("common.cancel")}
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
 
             {isAdding && (
               <div className="app-disclosure-panel">
-                <div className="app-row app-backup-lan-row">
-                  <input className="app-input" style={{ flex: 1 }} value={leafLabel} onChange={(e) => setLeafLabel(e.target.value)} placeholder={t("onboarding.leafLabelPlaceholder")} />
-                  <input className="app-input" style={{ flex: 1 }} value={leafName} onChange={(e) => setLeafName(e.target.value)} placeholder={t("onboarding.leafDisplayPlaceholder")} />
+                <div className="app-row app-backup-lan-row" style={{ alignItems: "flex-start" }}>
+                  <div className="app-field" style={{ flex: 1 }}>
+                    <label className="app-label">{t("identityModal.leafNoteLabel")}</label>
+                    <input className="app-input" value={leafLabel} onChange={(e) => setLeafLabel(e.target.value)} placeholder={t("onboarding.leafLabelPlaceholder")} />
+                    <span className="app-muted" style={{ fontSize: 11.5 }}>{t("identityModal.leafNoteHint")}</span>
+                  </div>
+                  <div className="app-field" style={{ flex: 1 }}>
+                    <label className="app-label">{t("identityModal.leafDisplayLabel")}</label>
+                    <input className="app-input" value={leafName} onChange={(e) => setLeafName(e.target.value)} placeholder={t("onboarding.leafDisplayPlaceholder")} />
+                    <span className="app-muted" style={{ fontSize: 11.5 }}>{t("identityModal.leafDisplayHint")}</span>
+                  </div>
                 </div>
+                {canAutoRegHere && (
+                  <label className="app-check-row">
+                    <input type="checkbox" checked={autoReg} onChange={(e) => setAutoReg(e.target.checked)} />
+                    <span>{t("identityModal.autoRegister", { host: activeSrv?.hostServer ?? "" })}</span>
+                  </label>
+                )}
                 <button
                   type="button"
                   className="rsr-btn rsr-btn-accent app-btn-sm"
                   disabled={!leafName.trim()}
                   onClick={() => {
-                    void chatStore.createLeaf(r.rootPub, leafLabel.trim() || t("identityModal.defaultLeafLabel"), leafName.trim()).then(() => {
+                    const targetSrv = canAutoRegHere && autoReg ? snap.activeServerId : "";
+                    void chatStore.createLeaf(r.rootPub, leafLabel.trim() || t("identityModal.defaultLeafLabel"), leafName.trim(), targetSrv).then((created) => {
                       setLeafLabel("");
                       setLeafName("");
                       setAddingForRoot(null);
+                      if (targetSrv && (created.registeredServers ?? []).includes(targetSrv)) {
+                        chatStore.showToast(t("toast.registered"));
+                      }
                     }).catch(chatStore.showError);
                   }}
                 >
@@ -992,15 +1086,14 @@ function IdentityModal({ snap, t }: ModalsProps) {
       )}
 
       {cardOut && (
-        <section className="app-inspector-section">
-          <div className="app-between">
-            <span className="app-inspector-label">{t("identityModal.cardResult")}</span>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={() => { void copyTextSafe(cardOut).then((ok) => chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed"))); }}>
-              {t("common.copy")}
-            </button>
-          </div>
-          <textarea className="app-textarea rsr-mono" rows={3} readOnly value={cardOut} />
-        </section>
+        <ContactCardShareBox
+          card={cardOut.card}
+          displayName={cardOut.displayName}
+          leafPub={cardOut.leafPub}
+          hostServer={cardOut.hostServer}
+          t={t}
+          onClose={() => setCardOut(null)}
+        />
       )}
 
       {snap.mutedLeaves.length > 0 && (

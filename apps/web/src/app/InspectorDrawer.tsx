@@ -14,7 +14,7 @@ interface InspectorProps {
   onSelectMember: (leafPub: string) => void;
 }
 
-type ConfirmAction = null | { kind: "leave" } | { kind: "destroyDM" };
+type ConfirmAction = null | { kind: "leave" } | { kind: "destroyDM" } | { kind: "deleteChannel" };
 type InspectorTab = "overview" | "members";
 
 const MEMBER_PAGE_SIZE = 30;
@@ -41,6 +41,12 @@ export function InspectorDrawer({ snap, server, channel, members, t, onSelectMem
   const [tab, setTab] = useState<InspectorTab>("overview");
   const [memberQuery, setMemberQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState(MEMBER_PAGE_SIZE);
+  const [showSavedToken, setShowSavedToken] = useState(false);
+  const [rotateInput, setRotateInput] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [invitePub, setInvitePub] = useState("");
+  const [mgmtBusy, setMgmtBusy] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -48,6 +54,11 @@ export function InspectorDrawer({ snap, server, channel, members, t, onSelectMem
       setTab("overview");
       setMemberQuery("");
       setVisibleLimit(MEMBER_PAGE_SIZE);
+      setShowSavedToken(false);
+      setRotateInput("");
+      setEditingTitle(false);
+      setTitleDraft("");
+      setInvitePub("");
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -83,12 +94,115 @@ export function InspectorDrawer({ snap, server, channel, members, t, onSelectMem
   if (!mounted || !viewChannel) return null;
 
   const isDM = viewChannel.kind === "dm";
+  const isPrivate = viewChannel.kind === "private";
   const pol = server?.policy;
   const retentionHours = pol && pol.ret_sec > 0 ? Math.round(pol.ret_sec / 3600) : 0;
   const dmE2EEActive = isDM && (pol?.dm_e2ee ?? true);
   const previewMembers = viewMembers.slice(0, MEMBER_PREVIEW_COUNT);
   const shownMembers = sortedMembers.slice(0, visibleLimit);
   const remaining = Math.max(0, sortedMembers.length - shownMembers.length);
+
+  const myOwnerMember = viewMembers.find((m) => m.role === "owner" && myLeafSet.has(m.leafPub));
+  const myAdminMember = viewMembers.find((m) => (m.role === "owner" || m.role === "admin") && myLeafSet.has(m.leafPub));
+  const isOwner = Boolean(myOwnerMember);
+  const isManager = Boolean(myAdminMember);
+  const actorLeaf = myAdminMember?.leafPub ?? viewChannel.leafPub;
+  const unjoinedOwnLeaves = snap.leaves.filter(
+    (l) => (!server || l.rootPub === server.rootPub) && !viewMembers.some((m) => m.leafPub === l.leafPub),
+  );
+  const inviteableContacts = snap.contacts.filter((c) => !viewMembers.some((m) => m.leafPub === c.leafPub));
+  const joinPolicy = viewChannel.joinPolicy || "token";
+  const savedToken = viewChannel.savedJoinToken || "";
+  const fullInviteLink = savedToken
+    ? `rson://ch/${viewChannel.slug}@${viewChannel.hostServer}?k=${encodeURIComponent(savedToken)}`
+    : "";
+
+  const handleRenameChannel = async () => {
+    const clean = titleDraft.trim();
+    if (!clean || !actorLeaf) return;
+    setMgmtBusy(true);
+    try {
+      await chatStore.updateChannel(viewChannel.serverId, viewChannel.channelId, actorLeaf, { title: clean });
+      setEditingTitle(false);
+      chatStore.showToast(t("inspector.channelRenamed"));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setMgmtBusy(false);
+    }
+  };
+
+  const handleSwitchPolicy = async (nextPolicy: "token" | "invite_only") => {
+    if (!actorLeaf || nextPolicy === joinPolicy) return;
+    setMgmtBusy(true);
+    try {
+      const res = await chatStore.updateChannel(viewChannel.serverId, viewChannel.channelId, actorLeaf, {
+        joinPolicy: nextPolicy,
+        rotateToken: nextPolicy === "token" && !savedToken,
+      });
+      setShowSavedToken(Boolean(res.joinToken));
+      chatStore.showToast(t("inspector.policyUpdated"));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setMgmtBusy(false);
+    }
+  };
+
+  const handleToggleSameRoot = async (nextVal: boolean) => {
+    if (!actorLeaf) return;
+    setMgmtBusy(true);
+    try {
+      await chatStore.updateChannel(viewChannel.serverId, viewChannel.channelId, actorLeaf, {
+        allowSameRoot: nextVal,
+      });
+      chatStore.showToast(t("inspector.policyUpdated"));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setMgmtBusy(false);
+    }
+  };
+
+  const handleRotateToken = async () => {
+    if (!actorLeaf) return;
+    setMgmtBusy(true);
+    try {
+      await chatStore.updateChannel(viewChannel.serverId, viewChannel.channelId, actorLeaf, {
+        joinPolicy: "token",
+        rotateToken: true,
+        joinToken: rotateInput.trim(),
+      });
+      setRotateInput("");
+      setShowSavedToken(true);
+      chatStore.showToast(t("inspector.tokenRotated"));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setMgmtBusy(false);
+    }
+  };
+
+  const handleInviteLeaf = async (targetLeaf: string, registerFirst = false) => {
+    const clean = targetLeaf.trim();
+    if (!clean || !actorLeaf) return;
+    setMgmtBusy(true);
+    try {
+      if (registerFirst) {
+        const lv = snap.leaves.find((l) => l.leafPub === clean);
+        if (lv && !(lv.registeredServers ?? []).includes(viewChannel.serverId)) {
+          await chatStore.registerLeaf(viewChannel.serverId, clean);
+        }
+      }
+      await chatStore.inviteToChannel(viewChannel.serverId, viewChannel.channelId, actorLeaf, clean);
+      setInvitePub("");
+      chatStore.showToast(t("inspector.inviteSuccess"));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setMgmtBusy(false);
+    }
+  };
 
   return (
     <>
@@ -188,7 +302,233 @@ export function InspectorDrawer({ snap, server, channel, members, t, onSelectMem
                   <span className="rsr-mono">#{viewChannel.slug}@{viewChannel.hostServer}</span>
                   <span className="app-link-accent">{t("common.copy")}</span>
                 </button>
+
+                {!isDM && isManager && (
+                  <div className="app-field" style={{ marginTop: 8 }}>
+                    <div className="app-between">
+                      <span className="app-inspector-label">{t("inspector.channelName")}</span>
+                      {!editingTitle && (
+                        <button
+                          type="button"
+                          className="app-link-btn app-link-accent"
+                          onClick={() => {
+                            setTitleDraft(viewChannel.title || viewChannel.slug);
+                            setEditingTitle(true);
+                          }}
+                        >
+                          {t("inspector.editName")}
+                        </button>
+                      )}
+                    </div>
+                    {editingTitle ? (
+                      <div className="app-rename-row">
+                        <input
+                          className="app-input"
+                          style={{ flex: 1 }}
+                          value={titleDraft}
+                          onChange={(e) => setTitleDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && titleDraft.trim()) void handleRenameChannel();
+                          }}
+                        />
+                        <button type="button" className="rsr-btn rsr-btn-accent app-btn-sm" disabled={mgmtBusy || !titleDraft.trim()} onClick={() => void handleRenameChannel()}>
+                          {t("common.save")}
+                        </button>
+                        <button type="button" className="rsr-btn app-btn-sm" onClick={() => setEditingTitle(false)}>
+                          {t("common.cancel")}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="app-inspector-val">{viewChannel.title || viewChannel.slug}</div>
+                    )}
+                  </div>
+                )}
               </section>
+
+              {isPrivate && (
+                <section className="app-inspector-section">
+                  <div className="app-inspector-label">{t("inspector.privateAccessTitle")}</div>
+                  <div className="app-inspector-val">
+                    <span className="rsr-badge">
+                      {joinPolicy === "invite_only" ? t("channelPolicy.inviteOnly") : t("channelPolicy.token")}
+                    </span>
+                    {viewChannel.allowSameRoot && (
+                      <span className="rsr-badge rsr-badge-ok" style={{ marginLeft: 6 }}>
+                        {t("inspector.sameRootBadge")}
+                      </span>
+                    )}
+                  </div>
+
+                  {isManager && (
+                    <>
+                      <div className="app-segmented" style={{ marginTop: 6 }}>
+                        <button
+                          type="button"
+                          disabled={mgmtBusy}
+                          className={`app-seg-btn ${joinPolicy === "token" ? "app-seg-btn-active" : ""}`}
+                          onClick={() => void handleSwitchPolicy("token")}
+                        >
+                          {t("channelPolicy.token")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mgmtBusy}
+                          className={`app-seg-btn ${joinPolicy === "invite_only" ? "app-seg-btn-active" : ""}`}
+                          onClick={() => void handleSwitchPolicy("invite_only")}
+                        >
+                          {t("channelPolicy.inviteOnly")}
+                        </button>
+                      </div>
+                      <label className="app-check-row" style={{ marginTop: 6 }}>
+                        <input
+                          type="checkbox"
+                          disabled={mgmtBusy}
+                          checked={Boolean(viewChannel.allowSameRoot)}
+                          onChange={(e) => void handleToggleSameRoot(e.target.checked)}
+                        />
+                        <span>{t("channelPolicy.allowSameRoot")}</span>
+                      </label>
+                    </>
+                  )}
+
+                  {joinPolicy === "token" && (
+                    <div className="app-field" style={{ marginTop: 8 }}>
+                      <div className="app-between">
+                        <span className="app-inspector-label">{t("inspector.savedTokenLabel")}</span>
+                        {savedToken && (
+                          <button
+                            type="button"
+                            className="app-link-btn app-link-accent"
+                            onClick={() => setShowSavedToken((v) => !v)}
+                          >
+                            {showSavedToken ? t("inspector.hideToken") : t("inspector.showToken")}
+                          </button>
+                        )}
+                      </div>
+                      {savedToken ? (
+                        <>
+                          <code className="app-id-copy-box rsr-mono" style={{ cursor: "default" }}>
+                            {showSavedToken ? savedToken : "••••••••••••••••••••"}
+                          </code>
+                          <div className="app-row" style={{ gap: 6 }}>
+                            <button
+                              type="button"
+                              className="rsr-btn app-btn-sm"
+                              onClick={() => {
+                                void copyTextSafe(savedToken).then((ok) =>
+                                  chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                                );
+                              }}
+                            >
+                              {t("channelModal.copyToken")}
+                            </button>
+                            <button
+                              type="button"
+                              className="rsr-btn app-btn-sm"
+                              onClick={() => {
+                                void copyTextSafe(fullInviteLink).then((ok) =>
+                                  chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                                );
+                              }}
+                            >
+                              {t("channelModal.copyLink")}
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="app-muted" style={{ fontSize: 12, lineHeight: 1.5 }}>
+                          {t("inspector.tokenNotSavedLocal")}
+                        </div>
+                      )}
+                      {isManager && (
+                        <div className="app-field" style={{ marginTop: 6 }}>
+                          <div className="app-rename-row">
+                            <input
+                              className="app-input rsr-mono"
+                              style={{ flex: 1 }}
+                              value={rotateInput}
+                              onChange={(e) => setRotateInput(e.target.value)}
+                              placeholder={t("inspector.rotatePlaceholder")}
+                            />
+                            <button
+                              type="button"
+                              className="rsr-btn rsr-btn-accent app-btn-sm"
+                              disabled={mgmtBusy}
+                              onClick={() => void handleRotateToken()}
+                            >
+                              {t("inspector.rotateTokenBtn")}
+                            </button>
+                          </div>
+                          <span className="app-muted" style={{ fontSize: 11.5 }}>{t("inspector.rotateHint")}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {!isDM && isManager && (
+                <section className="app-inspector-section">
+                  <div className="app-inspector-label">{t("inspector.inviteSectionTitle")}</div>
+                  {unjoinedOwnLeaves.length > 0 && (
+                    <div className="app-field">
+                      <span className="app-muted" style={{ fontSize: 11.5 }}>{t("inspector.pullOwnCallsigns")}</span>
+                      <div className="app-invite-list">
+                        {unjoinedOwnLeaves.map((lv) => (
+                          <div key={lv.leafPub} className="app-between" style={{ gap: 8 }}>
+                            <span style={{ fontSize: 12.5 }}>{lv.displayName}</span>
+                            <button
+                              type="button"
+                              className="rsr-btn app-btn-sm"
+                              disabled={mgmtBusy}
+                              onClick={() => void handleInviteLeaf(lv.leafPub, true)}
+                            >
+                              {t("inspector.pullBtn")}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {inviteableContacts.length > 0 && (
+                    <div className="app-field">
+                      <span className="app-muted" style={{ fontSize: 11.5 }}>{t("inspector.inviteContacts")}</span>
+                      <div className="app-invite-list">
+                        {inviteableContacts.slice(0, 6).map((c) => (
+                          <div key={c.leafPub} className="app-between" style={{ gap: 8 }}>
+                            <span style={{ fontSize: 12.5 }}>{c.displayName || c.leafPub.slice(0, 10)}</span>
+                            <button
+                              type="button"
+                              className="rsr-btn app-btn-sm"
+                              disabled={mgmtBusy}
+                              onClick={() => void handleInviteLeaf(c.leafPub, false)}
+                            >
+                              {t("inspector.inviteBtn")}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="app-rename-row">
+                    <input
+                      className="app-input rsr-mono"
+                      style={{ flex: 1 }}
+                      value={invitePub}
+                      onChange={(e) => setInvitePub(e.target.value)}
+                      placeholder={t("inspector.invitePubPlaceholder")}
+                    />
+                    <button
+                      type="button"
+                      className="rsr-btn app-btn-sm"
+                      disabled={mgmtBusy || !invitePub.trim()}
+                      onClick={() => void handleInviteLeaf(invitePub, false)}
+                    >
+                      {t("inspector.inviteBtn")}
+                    </button>
+                  </div>
+                </section>
+              )}
 
               {!isDM && (
                 <section className="app-inspector-section">
@@ -249,9 +589,15 @@ export function InspectorDrawer({ snap, server, channel, members, t, onSelectMem
                     {t("inspector.exportMD")}
                   </button>
                 </div>
-                {confirm?.kind === "destroyDM" || confirm?.kind === "leave" ? (
+                {confirm?.kind === "destroyDM" || confirm?.kind === "leave" || confirm?.kind === "deleteChannel" ? (
                   <div className="app-confirm-box">
-                    <span>{confirm.kind === "destroyDM" ? t("inspector.destroyDMConfirm") : t("inspector.leaveConfirm")}</span>
+                    <span>
+                      {confirm.kind === "destroyDM"
+                        ? t("inspector.destroyDMConfirm")
+                        : confirm.kind === "deleteChannel"
+                          ? t("inspector.deleteChannelConfirm")
+                          : t("inspector.leaveConfirm")}
+                    </span>
                     <div className="app-row" style={{ justifyContent: "flex-end", gap: 6 }}>
                       <button type="button" className="rsr-btn app-btn-sm" onClick={() => setConfirm(null)}>
                         {t("common.cancel")}
@@ -264,6 +610,8 @@ export function InspectorDrawer({ snap, server, channel, members, t, onSelectMem
                           setConfirm(null);
                           if (kind === "destroyDM") {
                             void chatStore.destroyDM(viewChannel.serverId, viewChannel.channelId, viewChannel.leafPub).catch(chatStore.showError);
+                          } else if (kind === "deleteChannel") {
+                            void chatStore.deleteChannel(viewChannel.serverId, viewChannel.channelId, myOwnerMember?.leafPub ?? viewChannel.leafPub).catch(chatStore.showError);
                           } else {
                             void chatStore.leaveChannel(viewChannel.serverId, viewChannel.channelId, viewChannel.leafPub).catch(chatStore.showError);
                           }
@@ -280,6 +628,14 @@ export function InspectorDrawer({ snap, server, channel, members, t, onSelectMem
                     onClick={() => setConfirm({ kind: "destroyDM" })}
                   >
                     {t("inspector.destroyDM")}
+                  </button>
+                ) : isOwner ? (
+                  <button
+                    type="button"
+                    className="rsr-btn app-btn-sm app-btn-danger"
+                    onClick={() => setConfirm({ kind: "deleteChannel" })}
+                  >
+                    {t("inspector.deleteChannel")}
                   </button>
                 ) : (
                   <button

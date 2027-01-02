@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ContactCardShareBox } from "../components/ContactCardShareBox";
 import { CustomSelect } from "../components/CustomSelect";
 import { IconChat, IconClose, IconDownload, IconPlus, IconUser } from "../components/Icons";
 import type { Translator } from "../i18n";
@@ -113,30 +114,20 @@ export function ContactsPane({ snap, t }: ContactsPaneProps) {
           </section>
         )}
 
-        {myCard && (
-          <section className="app-card-panel app-reveal">
-            <div className="app-between">
-              <span className="app-inspector-label">{t("identityModal.cardResult")}</span>
-              <div className="app-row" style={{ gap: 6 }}>
-                <button
-                  type="button"
-                  className="rsr-btn app-btn-sm"
-                  onClick={() => {
-                    void copyTextSafe(myCard).then((ok) =>
-                      chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
-                    );
-                  }}
-                >
-                  {t("common.copy")}
-                </button>
-                <button type="button" className="rsr-btn app-icon-round" onClick={() => setMyCard("")} aria-label={t("common.close")}>
-                  <IconClose size={14} />
-                </button>
-              </div>
-            </div>
-            <textarea className="app-textarea rsr-mono" rows={2} readOnly value={myCard} />
-          </section>
-        )}
+        {myCard && (() => {
+          const activeLeaf = snap.leaves.find((l) => l.leafPub === snap.activeLeafPub);
+          const activeSrv = snap.servers.find((s) => s.serverId === snap.activeServerId);
+          return (
+            <ContactCardShareBox
+              card={myCard}
+              displayName={activeLeaf?.displayName}
+              leafPub={activeLeaf?.leafPub}
+              hostServer={activeSrv?.hostServer}
+              t={t}
+              onClose={() => setMyCard("")}
+            />
+          );
+        })()}
 
         {snap.pendingDMRequests.length > 0 && (
           <section className="app-settings-group">

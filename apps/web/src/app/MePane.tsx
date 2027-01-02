@@ -118,12 +118,26 @@ export function MePane({ snap, t }: MePaneProps) {
         <section className="app-settings-group">
           <div className="app-group-heading">{t("mePane.appearance")}</div>
           <div className="app-list-card">
-            <button type="button" className="app-settings-row" onClick={chatStore.toggleTheme}>
-              <span className="app-settings-icon">{snap.theme === "light" ? <IconMoon size={18} /> : <IconSun size={18} />}</span>
+            <div className="app-settings-row app-settings-row-static">
+              <span className="app-settings-icon">{snap.theme === "light" ? <IconSun size={18} /> : <IconMoon size={18} />}</span>
               <span className="app-settings-label">{t("mePane.theme")}</span>
-              <span className="app-settings-value">{snap.theme === "light" ? t("mePane.themeLight") : t("mePane.themeDark")}</span>
-              <IconChevronRight size={16} className="app-settings-chevron" />
-            </button>
+              <div className="app-segmented app-segmented-compact">
+                {(["system", "light", "dark"] as const).map((pref) => (
+                  <button
+                    key={pref}
+                    type="button"
+                    className={`app-seg-btn ${snap.themePreference === pref ? "app-seg-btn-active" : ""}`}
+                    onClick={() => chatStore.setThemePreference(pref)}
+                  >
+                    {pref === "system"
+                      ? t("mePane.themeSystem")
+                      : pref === "light"
+                        ? t("mePane.themeLight")
+                        : t("mePane.themeDark")}
+                  </button>
+                ))}
+              </div>
+            </div>
             <button type="button" className="app-settings-row" onClick={chatStore.toggleLocale}>
               <span className="app-settings-icon"><IconGlobe size={18} /></span>
               <span className="app-settings-label">{t("mePane.language")}</span>
@@ -296,7 +310,7 @@ export function MePane({ snap, t }: MePaneProps) {
                     rows={2}
                     value={mediaHostsText}
                     onChange={(e) => setMediaHostsText(e.target.value)}
-                    placeholder="192.168.0.20"
+                    placeholder="media.example.com"
                   />
                 </div>
                 <label className="app-row" style={{ gap: 8, fontSize: 13 }}>

@@ -125,6 +125,8 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const [profileLeaf, setProfileLeaf] = useState<string | null>(null);
   const [unreadBelow, setUnreadBelow] = useState(0);
   const [narrow, setNarrow] = useState(isNarrowScreen);
+  const [inlineJoinToken, setInlineJoinToken] = useState("");
+  const [joinBusy, setJoinBusy] = useState(false);
   const plusPresence = usePresence(plusOpen, 140);
   const stickerPresence = usePresence(stickerOpen, 140);
 
@@ -150,6 +152,53 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   const isDM = activeChannel?.kind === "dm";
   const dmDowngraded = Boolean(isDM && activeServer?.policy && !activeServer.policy.dm_e2ee);
   const dmE2EE = Boolean(isDM && !dmDowngraded);
+  const activeLeafObj = snap.leaves.find((l) => l.leafPub === snap.activeLeafPub);
+  const activeLeafRegistered = Boolean(
+    activeLeafObj && activeServer && (activeLeafObj.registeredServers ?? []).includes(activeServer.serverId),
+  );
+  const activeLeafJoined = Boolean(
+    isDM || !activeChannel || members.some((m) => m.leafPub === snap.activeLeafPub),
+  );
+  const ownerOrAdminLeaf = useMemo(() => {
+    for (const m of members) {
+      if ((m.role === "owner" || m.role === "admin") && snap.leaves.some((l) => l.leafPub === m.leafPub)) {
+        return m.leafPub;
+      }
+    }
+    return "";
+  }, [members, snap.leaves]);
+  const canAutoJoinCurrentPrivate = Boolean(
+    activeChannel?.kind === "private" &&
+      (ownerOrAdminLeaf || activeChannel.allowSameRoot || activeChannel.savedJoinToken),
+  );
+  const needsInlineToken = Boolean(
+    activeChannel?.kind === "private" && !activeLeafJoined && !canAutoJoinCurrentPrivate,
+  );
+  const composerBlocked = Boolean(activeChannel && !isDM && !activeLeafJoined);
+
+  const handleJoinCurrentWithActiveLeaf = async (tokenOverride = "") => {
+    if (!activeChannel || !activeServer || !activeLeafObj) return;
+    setJoinBusy(true);
+    try {
+      if (!activeLeafRegistered) {
+        await chatStore.registerLeaf(activeServer.serverId, activeLeafObj.leafPub);
+      }
+      if (activeChannel.kind === "private" && ownerOrAdminLeaf) {
+        await chatStore.inviteToChannel(activeServer.serverId, activeChannel.channelId, ownerOrAdminLeaf, activeLeafObj.leafPub);
+      } else {
+        const useTok =
+          tokenOverride.trim() ||
+          (activeChannel.kind === "private" ? activeChannel.savedJoinToken ?? "" : "");
+        await chatStore.joinChannelWithLeaf(activeChannel, activeLeafObj.leafPub, useTok);
+      }
+      setInlineJoinToken("");
+      chatStore.showToast(t("chat.joinWithCallsignDone", { name: activeLeafObj.displayName }));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setJoinBusy(false);
+    }
+  };
 
   const totalUnread = useMemo(
     () => Object.values(snap.unreadByChannel).reduce((sum, n) => sum + n, 0),
@@ -304,6 +353,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
   }, [chatChannels, filter, snap.messagesByChannel, snap.unreadByChannel, channelDisplayTitle]);
 
   const handleSend = async () => {
+    if (composerBlocked) return;
     const text = draft.trim();
     if (!text && staged.length === 0) return;
     setDraft("");
@@ -953,6 +1003,40 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                       </div>
                     )}
 
+                    {composerBlocked && activeChannel && activeLeafObj && (
+                      <div className="app-unjoined-banner">
+                        <div className="app-unjoined-text">
+                          {!activeLeafRegistered
+                            ? t("chat.callsignUnregisteredHint", { name: activeLeafObj.displayName })
+                            : activeChannel.kind === "private"
+                              ? t("chat.callsignUnjoinedPrivateHint", { name: activeLeafObj.displayName })
+                              : t("chat.callsignUnjoinedHint", { name: activeLeafObj.displayName })}
+                        </div>
+                        <div className="app-unjoined-actions">
+                          {needsInlineToken && (
+                            <input
+                              className="app-input app-unjoined-token rsr-mono"
+                              value={inlineJoinToken}
+                              onChange={(e) => setInlineJoinToken(e.target.value)}
+                              placeholder={t("channelModal.joinTokenPlaceholder")}
+                            />
+                          )}
+                          <button
+                            type="button"
+                            className="rsr-btn rsr-btn-accent app-btn-sm"
+                            disabled={joinBusy || (needsInlineToken && !inlineJoinToken.trim())}
+                            onClick={() => void handleJoinCurrentWithActiveLeaf(inlineJoinToken)}
+                          >
+                            {!activeLeafRegistered
+                              ? t("chat.registerAndJoinBtn")
+                              : needsInlineToken
+                                ? t("chat.joinWithTokenBtn")
+                                : t("chat.joinWithCallsignBtn")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="app-composer-row">
                       {isDM ? (
                         <span className="app-composer-dm-leaf" data-tooltip={leafName(activeChannel.leafPub)}>
@@ -964,11 +1048,16 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                           placement="up"
                           value={snap.activeLeafPub}
                           options={snap.leaves.map((l) => {
+                            const reg = Boolean(activeServer && (l.registeredServers ?? []).includes(activeServer.serverId));
                             const joined = members.some((m) => m.leafPub === l.leafPub);
                             return {
                               value: l.leafPub,
                               label: l.displayName,
-                              meta: activeChannel.kind === "public" && !joined ? t("chat.personaUnjoined") : undefined,
+                              meta: !reg
+                                ? t("chat.personaUnregistered")
+                                : joined
+                                  ? t("chat.personaJoined")
+                                  : t("chat.personaUnjoined"),
                             };
                           })}
                           onChange={chatStore.setActiveLeaf}
@@ -1121,6 +1210,7 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                         ref={composerRef}
                         className="app-composer-input app-composer-inline"
                         rows={1}
+                        disabled={composerBlocked}
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
                         onKeyDown={(e) => {
@@ -1129,13 +1219,13 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                             void handleSend();
                           }
                         }}
-                        placeholder={t("chat.composerPlaceholderCompact")}
+                        placeholder={composerBlocked ? t("chat.composerJoinFirstPlaceholder") : t("chat.composerPlaceholderCompact")}
                       />
 
                       <button
                         type="button"
                         className="rsr-btn rsr-btn-accent app-send-btn"
-                        disabled={!draft.trim() && staged.length === 0}
+                        disabled={composerBlocked || (!draft.trim() && staged.length === 0)}
                         onClick={() => void handleSend()}
                         aria-label={t("chat.send")}
                       >

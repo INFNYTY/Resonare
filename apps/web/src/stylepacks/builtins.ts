@@ -2,6 +2,11 @@ import type { InstalledStylePack } from "./types";
 
 export const OFFICIAL_PACK_ID = "official.resonare.default";
 
+export const RETIRED_BUILTIN_PACK_IDS = new Set([
+  "preset.mist.slate",
+  "preset.ops.cards",
+]);
+
 export const BUILTIN_STYLE_PACKS: InstalledStylePack[] = [
   {
     packId: OFFICIAL_PACK_ID,
@@ -34,78 +39,6 @@ export const BUILTIN_STYLE_PACKS: InstalledStylePack[] = [
         },
       },
       cards: [],
-    },
-  },
-  {
-    packId: "preset.mist.slate",
-    enabled: false,
-    priority: 10,
-    builtin: true,
-    manifest: {
-      id: "preset.mist.slate",
-      name: "Mist Slate",
-      version: "1.0.0",
-      description: "Optional cooler slate canvas preset demonstrating singular slot override.",
-      singular: {
-        colors: {
-          light: {
-            "--rsr-bg-canvas": "#f1f4f9",
-            "--rsr-bg-sidebar": "#e6ecf5",
-            "--rsr-bubble-self": "#e9f0fb",
-          },
-          dark: {
-            "--rsr-bg-canvas": "#0b1019",
-            "--rsr-bg-sidebar": "#101724",
-            "--rsr-bubble-self": "#1c283d",
-          },
-        },
-        layout: {
-          "--rsr-radius-bubble": "12px",
-          "--rsr-radius-card": "12px",
-        },
-      },
-    },
-  },
-  {
-    packId: "preset.ops.cards",
-    enabled: true,
-    priority: 20,
-    builtin: true,
-    manifest: {
-      id: "preset.ops.cards",
-      name: "Ops & Deploy Cards",
-      version: "1.0.0",
-      description: "Additive declarative templates for bot.deploy_status.v1 and bot.alert.v1.",
-      cards: [
-        {
-          cardType: "bot.deploy_status.v1",
-          title: "{{title}}",
-          accent: "blue",
-          blocks: [
-            { type: "text", content: "{{summary}}" },
-            {
-              type: "kv",
-              items: [
-                { label: "Node", value: "{{node}}" },
-                { label: "Version", value: "{{version}}" },
-                { label: "Status", value: "{{status}}" },
-              ],
-            },
-          ],
-          actions: [
-            { label: "Copy Version", kind: "copy", value: "{{version}}" },
-          ],
-        },
-        {
-          cardType: "bot.alert.v1",
-          title: "{{title}}",
-          accent: "danger",
-          blocks: [
-            { type: "markdown", content: "{{message}}" },
-            { type: "kv", items: [{ label: "Severity", value: "{{severity}}" }] },
-          ],
-        },
-      ],
     },
   },
 ];
