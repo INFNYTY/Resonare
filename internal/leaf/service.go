@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -55,13 +56,14 @@ type RootView struct {
 }
 
 type LeafView struct {
-	LeafPub      string `json:"leafPub"`
-	RootPub      string `json:"rootPub"`
-	AgreementPub string `json:"agreementPub"`
-	Label        string `json:"label"`
-	DisplayName  string `json:"displayName"`
-	Revision     uint64 `json:"revision"`
-	CreatedMs    int64  `json:"createdMs"`
+	LeafPub           string   `json:"leafPub"`
+	RootPub           string   `json:"rootPub"`
+	AgreementPub      string   `json:"agreementPub"`
+	Label             string   `json:"label"`
+	DisplayName       string   `json:"displayName"`
+	Revision          uint64   `json:"revision"`
+	CreatedMs         int64    `json:"createdMs"`
+	RegisteredServers []string `json:"registeredServers"`
 }
 
 type ServerView struct {
@@ -117,15 +119,41 @@ type SendMessageOptions struct {
 }
 
 type ChannelView struct {
-	ServerID   string `json:"serverId"`
-	ChannelID  string `json:"channelId"`
-	HostServer string `json:"hostServer"`
-	Slug       string `json:"slug"`
-	Kind       string `json:"kind"`
-	Title      string `json:"title"`
-	LeafPub    string `json:"leafPub"`
-	OwnerLeaf  string `json:"ownerLeaf,omitempty"`
-	LastSeq    uint64 `json:"lastSeq"`
+	ServerID       string `json:"serverId"`
+	ChannelID      string `json:"channelId"`
+	HostServer     string `json:"hostServer"`
+	Slug           string `json:"slug"`
+	Kind           string `json:"kind"`
+	Title          string `json:"title"`
+	LeafPub        string `json:"leafPub"`
+	OwnerLeaf      string `json:"ownerLeaf,omitempty"`
+	JoinPolicy     string `json:"joinPolicy"`
+	AllowSameRoot  bool   `json:"allowSameRoot"`
+	HasJoinToken   bool   `json:"hasJoinToken"`
+	SavedJoinToken string `json:"savedJoinToken,omitempty"`
+	LastSeq        uint64 `json:"lastSeq"`
+}
+
+type CreateChannelOptions struct {
+	ServerID      string
+	LeafPub       []byte
+	Slug          string
+	Kind          string
+	Title         string
+	JoinPolicy    string
+	AllowSameRoot bool
+	JoinToken     string
+}
+
+type UpdateChannelOptions struct {
+	ServerID      string
+	ChannelID     [16]byte
+	ActorLeaf     []byte
+	Title         *string
+	JoinPolicy    *string
+	AllowSameRoot *bool
+	RotateToken   bool
+	JoinToken     string
 }
 
 type MessageView struct {
@@ -414,13 +442,14 @@ func (s *Service) CreateLeaf(ctx context.Context, rootPub []byte, label, display
 		return LeafView{}, err
 	}
 	return LeafView{
-		LeafPub:      hex.EncodeToString(pub),
-		RootPub:      hex.EncodeToString(rootPub),
-		AgreementPub: hex.EncodeToString(row.AgreementPub),
-		Label:        label,
-		DisplayName:  displayName,
-		Revision:     1,
-		CreatedMs:    nowMs,
+		LeafPub:           hex.EncodeToString(pub),
+		RootPub:           hex.EncodeToString(rootPub),
+		AgreementPub:      hex.EncodeToString(row.AgreementPub),
+		Label:             label,
+		DisplayName:       displayName,
+		Revision:          1,
+		CreatedMs:         nowMs,
+		RegisteredServers: []string{},
 	}, nil
 }
 
@@ -429,16 +458,23 @@ func (s *Service) ListLeaves(ctx context.Context) ([]LeafView, error) {
 	if err != nil {
 		return nil, err
 	}
+	regs, _ := s.store.listLeafRegistrations(ctx)
 	out := make([]LeafView, 0, len(rows))
 	for _, l := range rows {
+		pubHex := hex.EncodeToString(l.LeafPub)
+		srvList := regs[pubHex]
+		if srvList == nil {
+			srvList = []string{}
+		}
 		out = append(out, LeafView{
-			LeafPub:      hex.EncodeToString(l.LeafPub),
-			RootPub:      hex.EncodeToString(l.RootPub),
-			AgreementPub: hex.EncodeToString(l.AgreementPub),
-			Label:        l.Label,
-			DisplayName:  l.DisplayName,
-			Revision:     l.Revision,
-			CreatedMs:    l.CreatedMs,
+			LeafPub:           pubHex,
+			RootPub:           hex.EncodeToString(l.RootPub),
+			AgreementPub:      hex.EncodeToString(l.AgreementPub),
+			Label:             l.Label,
+			DisplayName:       l.DisplayName,
+			Revision:          l.Revision,
+			CreatedMs:         l.CreatedMs,
+			RegisteredServers: srvList,
 		})
 	}
 	return out, nil
@@ -809,6 +845,12 @@ func (s *Service) buildConn(serverID, wsURL string, serverPub ed25519.PublicKey,
 				Data:   map[string]string{"serverId": serverID, "serverPub": hex.EncodeToString(pub)},
 			})
 		},
+		onRegLeaves: func(leaves [][]byte) {
+			nowMs := s.clock().UnixMilli()
+			for _, lf := range leaves {
+				_ = s.store.ensureLeafRegistrationStub(s.ctx, serverID, lf, nowMs)
+			}
+		},
 	})
 }
 
@@ -929,6 +971,58 @@ func (s *Service) handleIncomingEvent(serverID string, ev protocol.ServerEvent) 
 				"actorLeaf":  hex.EncodeToString(data.ActorLeaf),
 				"targetLeaf": hex.EncodeToString(data.TargetLeaf),
 				"action":     data.Action,
+			}})
+		}
+	case protocol.EventChannelUpdated:
+		var info protocol.ChannelInfo
+		if protocol.UnmarshalCBOR(ev.Data, &info) == nil {
+			updateSealed := info.JoinPolicy == protocol.JoinPolicyInviteOnly || !info.HasJoinToken
+			_ = s.store.updateChannelMeta(s.ctx, serverID, info.ChannelID, info.Title, info.JoinPolicy, info.AllowSameRoot, info.HasJoinToken, updateSealed, nil)
+			s.bus.Publish(Event{Type: EventChannelUpdated, TimeMs: nowMs, Data: map[string]any{
+				"serverId":      serverID,
+				"channelId":     hex.EncodeToString(info.ChannelID[:]),
+				"title":         info.Title,
+				"joinPolicy":    info.JoinPolicy,
+				"allowSameRoot": info.AllowSameRoot,
+				"hasJoinToken":  info.HasJoinToken,
+			}})
+		}
+	case protocol.EventChannelInvited:
+		var data protocol.ChannelInvitedEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			_ = s.store.upsertChannel(s.ctx, ChannelRow{
+				ServerID:      serverID,
+				ChannelID:     data.Channel.ChannelID,
+				HostServer:    data.Channel.HostServer,
+				Slug:          data.Channel.Slug,
+				Kind:          data.Channel.Kind,
+				Title:         data.Channel.Title,
+				LeafPub:       data.TargetLeaf,
+				OwnerLeaf:     data.Channel.OwnerLeaf,
+				JoinPolicy:    data.Channel.JoinPolicy,
+				AllowSameRoot: data.Channel.AllowSameRoot,
+				HasJoinToken:  data.Channel.HasJoinToken,
+				LastSeq:       data.Channel.NextSeq,
+			})
+			go func(chID [16]byte) {
+				_, _, _ = s.SyncChannel(s.ctx, serverID, chID)
+			}(data.Channel.ChannelID)
+			s.bus.Publish(Event{Type: EventChannelInvited, TimeMs: nowMs, Data: map[string]any{
+				"serverId":   serverID,
+				"channelId":  hex.EncodeToString(data.Channel.ChannelID[:]),
+				"targetLeaf": hex.EncodeToString(data.TargetLeaf),
+			}})
+		}
+	case protocol.EventChannelDeleted:
+		var data protocol.ChannelDeletedEvent
+		if protocol.UnmarshalCBOR(ev.Data, &data) == nil {
+			s.mu.Lock()
+			delete(s.members, memberCacheKey(serverID, data.ChannelID))
+			s.mu.Unlock()
+			_ = s.store.deleteChannel(s.ctx, serverID, data.ChannelID)
+			s.bus.Publish(Event{Type: EventChannelDeleted, TimeMs: nowMs, Data: map[string]any{
+				"serverId":  serverID,
+				"channelId": hex.EncodeToString(data.ChannelID[:]),
 			}})
 		}
 	}
@@ -1116,33 +1210,181 @@ func (s *Service) UpdateProfile(ctx context.Context, serverID string, leafPub []
 	return s.store.updateLeafProfile(ctx, leafPub, displayName, nextRev)
 }
 
+func (s *Service) sealJoinToken(token string) ([]byte, error) {
+	if token == "" {
+		return nil, nil
+	}
+	return s.vault.Seal([]byte(token), []byte(VaultJoinTokenAAD))
+}
+
+func (s *Service) openJoinToken(sealed []byte) string {
+	if len(sealed) == 0 {
+		return ""
+	}
+	plain, err := s.vault.Open(sealed, []byte(VaultJoinTokenAAD))
+	if err != nil {
+		return ""
+	}
+	return string(plain)
+}
+
+func generateLocalJoinToken() (string, error) {
+	raw, err := crypto.RandomBytes(LocalJoinTokenBytes)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
 func (s *Service) CreateChannel(ctx context.Context, serverID string, leafPub []byte, slug, kind, title string) (protocol.ChannelInfo, error) {
-	conn, err := s.getConn(serverID)
+	return s.CreateChannelWithOptions(ctx, CreateChannelOptions{
+		ServerID: serverID,
+		LeafPub:  leafPub,
+		Slug:     slug,
+		Kind:     kind,
+		Title:    title,
+	})
+}
+
+func (s *Service) CreateChannelWithOptions(ctx context.Context, opts CreateChannelOptions) (protocol.ChannelInfo, error) {
+	conn, err := s.getConn(opts.ServerID)
 	if err != nil {
 		return protocol.ChannelInfo{}, err
 	}
+	joinPolicy := strings.TrimSpace(opts.JoinPolicy)
+	if joinPolicy == "" {
+		joinPolicy = protocol.JoinPolicyToken
+	}
+	var plainToken string
+	var tokenHash []byte
+	var sealedToken []byte
+	if opts.Kind == protocol.ChannelKindPrivate && joinPolicy == protocol.JoinPolicyToken {
+		plainToken = strings.TrimSpace(opts.JoinToken)
+		if plainToken == "" {
+			plainToken, err = generateLocalJoinToken()
+			if err != nil {
+				return protocol.ChannelInfo{}, err
+			}
+		}
+		h := crypto.HashToken([]byte(plainToken))
+		tokenHash = h[:]
+		sealedToken, _ = s.sealJoinToken(plainToken)
+	}
 	var info protocol.ChannelInfo
 	err = conn.Call(ctx, protocol.MethodChannelCreate, protocol.ChannelCreateParams{
-		Slug:        slug,
-		Kind:        kind,
-		Title:       title,
-		CreatorLeaf: leafPub,
+		Slug:          opts.Slug,
+		Kind:          opts.Kind,
+		Title:         opts.Title,
+		CreatorLeaf:   opts.LeafPub,
+		JoinTokenHash: tokenHash,
+		JoinPolicy:    joinPolicy,
+		AllowSameRoot: opts.AllowSameRoot,
 	}, &info)
 	if err != nil {
 		return protocol.ChannelInfo{}, err
 	}
+	if plainToken != "" {
+		info.JoinToken = plainToken
+	} else if info.JoinToken != "" {
+		sealedToken, _ = s.sealJoinToken(info.JoinToken)
+	}
 	_ = s.store.upsertChannel(ctx, ChannelRow{
-		ServerID:   serverID,
-		ChannelID:  info.ChannelID,
-		HostServer: info.HostServer,
-		Slug:       info.Slug,
-		Kind:       info.Kind,
-		Title:      info.Title,
-		LeafPub:    leafPub,
-		OwnerLeaf:  leafPub,
-		LastSeq:    info.NextSeq,
+		ServerID:        opts.ServerID,
+		ChannelID:       info.ChannelID,
+		HostServer:      info.HostServer,
+		Slug:            info.Slug,
+		Kind:            info.Kind,
+		Title:           info.Title,
+		LeafPub:         opts.LeafPub,
+		OwnerLeaf:       opts.LeafPub,
+		JoinPolicy:      info.JoinPolicy,
+		AllowSameRoot:   info.AllowSameRoot,
+		HasJoinToken:    info.HasJoinToken,
+		SealedJoinToken: sealedToken,
+		LastSeq:         info.NextSeq,
 	})
 	return info, nil
+}
+
+func (s *Service) UpdateChannel(ctx context.Context, opts UpdateChannelOptions) (protocol.ChannelInfo, string, error) {
+	conn, err := s.getConn(opts.ServerID)
+	if err != nil {
+		return protocol.ChannelInfo{}, "", err
+	}
+	params := protocol.ChannelUpdateParams{
+		ChannelID:     opts.ChannelID,
+		ActorLeaf:     opts.ActorLeaf,
+		Title:         opts.Title,
+		JoinPolicy:    opts.JoinPolicy,
+		AllowSameRoot: opts.AllowSameRoot,
+	}
+	var newPlainToken string
+	var sealedToken []byte
+	updateSealed := false
+	switchToInviteOnly := opts.JoinPolicy != nil && strings.TrimSpace(*opts.JoinPolicy) == protocol.JoinPolicyInviteOnly
+	if switchToInviteOnly {
+		params.SetTokenHash = true
+		params.JoinTokenHash = nil
+		updateSealed = true
+	} else if opts.RotateToken || strings.TrimSpace(opts.JoinToken) != "" {
+		newPlainToken = strings.TrimSpace(opts.JoinToken)
+		if newPlainToken == "" {
+			newPlainToken, err = generateLocalJoinToken()
+			if err != nil {
+				return protocol.ChannelInfo{}, "", err
+			}
+		}
+		h := crypto.HashToken([]byte(newPlainToken))
+		params.SetTokenHash = true
+		params.JoinTokenHash = h[:]
+		sealedToken, _ = s.sealJoinToken(newPlainToken)
+		updateSealed = true
+	}
+	var info protocol.ChannelInfo
+	if err := conn.Call(ctx, protocol.MethodChannelUpdate, params, &info); err != nil {
+		return protocol.ChannelInfo{}, "", err
+	}
+	if err := s.store.updateChannelMeta(ctx, opts.ServerID, opts.ChannelID, info.Title, info.JoinPolicy, info.AllowSameRoot, info.HasJoinToken, updateSealed, sealedToken); err != nil {
+		return protocol.ChannelInfo{}, "", err
+	}
+	return info, newPlainToken, nil
+}
+
+func (s *Service) InviteToChannel(ctx context.Context, serverID string, channelID [16]byte, actorLeaf, targetLeaf []byte) (protocol.ChannelInfo, error) {
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return protocol.ChannelInfo{}, err
+	}
+	var res struct {
+		JoinedSeq uint64               `cbor:"joined_seq"`
+		Channel   protocol.ChannelInfo `cbor:"channel"`
+	}
+	if err := conn.Call(ctx, protocol.MethodChannelInvite, protocol.ChannelInviteParams{
+		ChannelID:  channelID,
+		ActorLeaf:  actorLeaf,
+		TargetLeaf: targetLeaf,
+	}, &res); err != nil {
+		return protocol.ChannelInfo{}, err
+	}
+	_, _, _ = s.SyncChannel(ctx, serverID, channelID)
+	return res.Channel, nil
+}
+
+func (s *Service) DeleteChannel(ctx context.Context, serverID string, channelID [16]byte, actorLeaf []byte) error {
+	conn, err := s.getConn(serverID)
+	if err != nil {
+		return err
+	}
+	if err := conn.Call(ctx, protocol.MethodChannelDelete, protocol.ChannelDeleteParams{
+		ChannelID: channelID,
+		ActorLeaf: actorLeaf,
+	}, nil); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.members, memberCacheKey(serverID, channelID))
+	s.mu.Unlock()
+	return s.store.deleteChannel(ctx, serverID, channelID)
 }
 
 func (s *Service) ResolveChannel(ctx context.Context, serverID, address, token string) (protocol.ChannelInfo, error) {
@@ -1191,16 +1433,24 @@ func (s *Service) JoinChannel(ctx context.Context, serverID string, leafPub []by
 	} else if info.Kind == protocol.ChannelKindPersonal {
 		lastSeq = 0
 	}
+	var sealedToken []byte
+	if info.Kind == protocol.ChannelKindPrivate && strings.TrimSpace(token) != "" {
+		sealedToken, _ = s.sealJoinToken(strings.TrimSpace(token))
+	}
 	_ = s.store.upsertChannel(ctx, ChannelRow{
-		ServerID:   serverID,
-		ChannelID:  info.ChannelID,
-		HostServer: info.HostServer,
-		Slug:       info.Slug,
-		Kind:       info.Kind,
-		Title:      info.Title,
-		LeafPub:    boundLeaf,
-		OwnerLeaf:  ownerLeaf,
-		LastSeq:    lastSeq,
+		ServerID:        serverID,
+		ChannelID:       info.ChannelID,
+		HostServer:      info.HostServer,
+		Slug:            info.Slug,
+		Kind:            info.Kind,
+		Title:           info.Title,
+		LeafPub:         boundLeaf,
+		OwnerLeaf:       ownerLeaf,
+		JoinPolicy:      info.JoinPolicy,
+		AllowSameRoot:   info.AllowSameRoot,
+		HasJoinToken:    info.HasJoinToken,
+		SealedJoinToken: sealedToken,
+		LastSeq:         lastSeq,
 	})
 	return res.JoinedSeq, nil
 }
@@ -1443,15 +1693,19 @@ func (s *Service) ListChannels(ctx context.Context, serverID string) ([]ChannelV
 			}
 		}
 		out = append(out, ChannelView{
-			ServerID:   ch.ServerID,
-			ChannelID:  hex.EncodeToString(ch.ChannelID[:]),
-			HostServer: ch.HostServer,
-			Slug:       ch.Slug,
-			Kind:       ch.Kind,
-			Title:      ch.Title,
-			LeafPub:    hex.EncodeToString(ch.LeafPub),
-			OwnerLeaf:  ownerHex,
-			LastSeq:    ch.LastSeq,
+			ServerID:       ch.ServerID,
+			ChannelID:      hex.EncodeToString(ch.ChannelID[:]),
+			HostServer:     ch.HostServer,
+			Slug:           ch.Slug,
+			Kind:           ch.Kind,
+			Title:          ch.Title,
+			LeafPub:        hex.EncodeToString(ch.LeafPub),
+			OwnerLeaf:      ownerHex,
+			JoinPolicy:     ch.JoinPolicy,
+			AllowSameRoot:  ch.AllowSameRoot,
+			HasJoinToken:   ch.HasJoinToken,
+			SavedJoinToken: s.openJoinToken(ch.SealedJoinToken),
+			LastSeq:        ch.LastSeq,
 		})
 	}
 	s.mu.RUnlock()

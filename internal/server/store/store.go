@@ -59,6 +59,8 @@ type ChannelRecord struct {
 	Kind          string
 	Title         string
 	JoinTokenHash []byte
+	JoinPolicy    string
+	AllowSameRoot bool
 	NextSeq       uint64
 	CreatedAtMs   int64
 }
@@ -160,6 +162,7 @@ type IdentityStore interface {
 	RegisterLeaf(ctx context.Context, leaf LeafRecord) error
 	GetLeaf(ctx context.Context, leafPub []byte) (LeafRecord, error)
 	RetireLeaf(ctx context.Context, leafPub []byte) error
+	ListActiveLeavesByRoot(ctx context.Context, rootPub []byte) ([]LeafRecord, error)
 	CountActiveLeavesByRoot(ctx context.Context, rootPub []byte) (int64, error)
 	UpsertProfile(ctx context.Context, prof ProfileRecord) error
 	GetProfile(ctx context.Context, leafPub []byte) (ProfileRecord, error)
@@ -167,6 +170,8 @@ type IdentityStore interface {
 
 type ChannelStore interface {
 	CreateChannel(ctx context.Context, ch ChannelRecord, owner MemberRecord) error
+	UpdateChannel(ctx context.Context, channelID [16]byte, title string, joinPolicy string, allowSameRoot bool, updateTokenHash bool, tokenHash []byte) (ChannelRecord, error)
+	DeleteChannel(ctx context.Context, channelID [16]byte) error
 	GetChannelByID(ctx context.Context, channelID [16]byte) (ChannelRecord, error)
 	ResolveChannelBySlug(ctx context.Context, slug string) (ChannelRecord, error)
 	ListPublicChannels(ctx context.Context) ([]ChannelRecord, error)

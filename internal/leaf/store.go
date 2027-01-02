@@ -3,7 +3,10 @@ package leaf
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+
+	"github.com/INFNYTY/resonare/pkg/protocol"
 )
 
 type RootRow struct {
@@ -35,16 +38,20 @@ type ServerRow struct {
 }
 
 type ChannelRow struct {
-	ServerID   string
-	ChannelID  [16]byte
-	HostServer string
-	Slug       string
-	Kind       string
-	Title      string
-	LeafPub    []byte
-	OwnerLeaf  []byte
-	LastSeq    uint64
-	SyncedSeq  uint64
+	ServerID        string
+	ChannelID       [16]byte
+	HostServer      string
+	Slug            string
+	Kind            string
+	Title           string
+	LeafPub         []byte
+	OwnerLeaf       []byte
+	JoinPolicy      string
+	AllowSameRoot   bool
+	HasJoinToken    bool
+	SealedJoinToken []byte
+	LastSeq         uint64
+	SyncedSeq       uint64
 }
 
 type MessageRow struct {
@@ -143,6 +150,10 @@ func (s *localStore) migrate(ctx context.Context) error {
 			title TEXT NOT NULL,
 			leaf_pub BLOB NOT NULL REFERENCES leaf_identities(leaf_pub),
 			owner_leaf BLOB,
+			join_policy TEXT NOT NULL DEFAULT 'token',
+			allow_same_root INTEGER NOT NULL DEFAULT 0,
+			has_join_token INTEGER NOT NULL DEFAULT 0,
+			sealed_join_token BLOB,
 			last_seq INTEGER NOT NULL DEFAULT 0,
 			synced_seq INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (server_id, channel_id)
@@ -260,6 +271,18 @@ func (s *localStore) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "channels", "owner_leaf", "BLOB"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "channels", "join_policy", "TEXT NOT NULL DEFAULT 'token'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "channels", "allow_same_root", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "channels", "has_join_token", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "channels", "sealed_join_token", "BLOB"); err != nil {
 		return err
 	}
 	return nil
@@ -457,10 +480,26 @@ func (s *localStore) upsertChannel(ctx context.Context, ch ChannelRow) error {
 	if len(ch.OwnerLeaf) > 0 {
 		ownerVal = ch.OwnerLeaf
 	}
+	var sealedVal any
+	if len(ch.SealedJoinToken) > 0 {
+		sealedVal = ch.SealedJoinToken
+	}
+	jp := ch.JoinPolicy
+	if jp == "" {
+		jp = protocol.JoinPolicyToken
+	}
+	allowSame := int64(0)
+	if ch.AllowSameRoot {
+		allowSame = 1
+	}
+	hasTok := int64(0)
+	if ch.HasJoinToken {
+		hasTok = 1
+	}
 	_, err := s.db.ExecContext(
 		ctx,
-		`INSERT INTO channels (server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, last_seq, synced_seq)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO channels (server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, join_policy, allow_same_root, has_join_token, sealed_join_token, last_seq, synced_seq)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (server_id, channel_id) DO UPDATE SET
 		   host_server = EXCLUDED.host_server,
 		   slug = EXCLUDED.slug,
@@ -468,9 +507,46 @@ func (s *localStore) upsertChannel(ctx context.Context, ch ChannelRow) error {
 		   title = EXCLUDED.title,
 		   leaf_pub = EXCLUDED.leaf_pub,
 		   owner_leaf = CASE WHEN EXCLUDED.owner_leaf IS NOT NULL AND length(EXCLUDED.owner_leaf) > 0 THEN EXCLUDED.owner_leaf ELSE channels.owner_leaf END,
+		   join_policy = EXCLUDED.join_policy,
+		   allow_same_root = EXCLUDED.allow_same_root,
+		   has_join_token = EXCLUDED.has_join_token,
+		   sealed_join_token = CASE WHEN EXCLUDED.sealed_join_token IS NOT NULL AND length(EXCLUDED.sealed_join_token) > 0 THEN EXCLUDED.sealed_join_token ELSE channels.sealed_join_token END,
 		   last_seq = MAX(channels.last_seq, EXCLUDED.last_seq),
 		   synced_seq = MAX(channels.synced_seq, EXCLUDED.synced_seq)`,
-		ch.ServerID, ch.ChannelID[:], ch.HostServer, ch.Slug, ch.Kind, ch.Title, ch.LeafPub, ownerVal, int64(ch.LastSeq), int64(ch.SyncedSeq),
+		ch.ServerID, ch.ChannelID[:], ch.HostServer, ch.Slug, ch.Kind, ch.Title, ch.LeafPub, ownerVal, jp, allowSame, hasTok, sealedVal, int64(ch.LastSeq), int64(ch.SyncedSeq),
+	)
+	return err
+}
+
+func (s *localStore) updateChannelMeta(ctx context.Context, serverID string, channelID [16]byte, title, joinPolicy string, allowSameRoot, hasJoinToken bool, updateSealed bool, sealedToken []byte) error {
+	jp := joinPolicy
+	if jp == "" {
+		jp = protocol.JoinPolicyToken
+	}
+	allowSame := int64(0)
+	if allowSameRoot {
+		allowSame = 1
+	}
+	hasTok := int64(0)
+	if hasJoinToken {
+		hasTok = 1
+	}
+	if updateSealed {
+		var tokVal any
+		if len(sealedToken) > 0 {
+			tokVal = sealedToken
+		}
+		_, err := s.db.ExecContext(
+			ctx,
+			`UPDATE channels SET title = ?, join_policy = ?, allow_same_root = ?, has_join_token = ?, sealed_join_token = ? WHERE server_id = ? AND channel_id = ?`,
+			title, jp, allowSame, hasTok, tokVal, serverID, channelID[:],
+		)
+		return err
+	}
+	_, err := s.db.ExecContext(
+		ctx,
+		`UPDATE channels SET title = ?, join_policy = ?, allow_same_root = ?, has_join_token = ? WHERE server_id = ? AND channel_id = ?`,
+		title, jp, allowSame, hasTok, serverID, channelID[:],
 	)
 	return err
 }
@@ -478,17 +554,22 @@ func (s *localStore) upsertChannel(ctx context.Context, ch ChannelRow) error {
 func (s *localStore) getChannel(ctx context.Context, serverID string, channelID [16]byte) (ChannelRow, error) {
 	var ch ChannelRow
 	var rawID []byte
-	var lastSeq, syncedSeq int64
+	var allowSame, hasTok, lastSeq, syncedSeq int64
 	err := s.db.QueryRowContext(
 		ctx,
-		`SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, last_seq, synced_seq
+		`SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, join_policy, allow_same_root, has_join_token, sealed_join_token, last_seq, synced_seq
 		 FROM channels WHERE server_id = ? AND channel_id = ?`,
 		serverID, channelID[:],
-	).Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &ch.OwnerLeaf, &lastSeq, &syncedSeq)
+	).Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &ch.OwnerLeaf, &ch.JoinPolicy, &allowSame, &hasTok, &ch.SealedJoinToken, &lastSeq, &syncedSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ch, ErrNotFound
 	}
 	copy(ch.ChannelID[:], rawID)
+	if ch.JoinPolicy == "" {
+		ch.JoinPolicy = protocol.JoinPolicyToken
+	}
+	ch.AllowSameRoot = allowSame != 0
+	ch.HasJoinToken = hasTok != 0
 	ch.LastSeq = uint64(lastSeq)
 	ch.SyncedSeq = uint64(syncedSeq)
 	return ch, err
@@ -498,9 +579,9 @@ func (s *localStore) listChannels(ctx context.Context, serverID string) ([]Chann
 	var rows *sql.Rows
 	var err error
 	if serverID == "" {
-		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, last_seq, synced_seq FROM channels ORDER BY slug ASC`)
+		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, join_policy, allow_same_root, has_join_token, sealed_join_token, last_seq, synced_seq FROM channels ORDER BY slug ASC`)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, last_seq, synced_seq FROM channels WHERE server_id = ? ORDER BY slug ASC`, serverID)
+		rows, err = s.db.QueryContext(ctx, `SELECT server_id, channel_id, host_server, slug, kind, title, leaf_pub, owner_leaf, join_policy, allow_same_root, has_join_token, sealed_join_token, last_seq, synced_seq FROM channels WHERE server_id = ? ORDER BY slug ASC`, serverID)
 	}
 	if err != nil {
 		return nil, err
@@ -510,11 +591,16 @@ func (s *localStore) listChannels(ctx context.Context, serverID string) ([]Chann
 	for rows.Next() {
 		var ch ChannelRow
 		var rawID []byte
-		var lastSeq, syncedSeq int64
-		if err := rows.Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &ch.OwnerLeaf, &lastSeq, &syncedSeq); err != nil {
+		var allowSame, hasTok, lastSeq, syncedSeq int64
+		if err := rows.Scan(&ch.ServerID, &rawID, &ch.HostServer, &ch.Slug, &ch.Kind, &ch.Title, &ch.LeafPub, &ch.OwnerLeaf, &ch.JoinPolicy, &allowSame, &hasTok, &ch.SealedJoinToken, &lastSeq, &syncedSeq); err != nil {
 			return nil, err
 		}
 		copy(ch.ChannelID[:], rawID)
+		if ch.JoinPolicy == "" {
+			ch.JoinPolicy = protocol.JoinPolicyToken
+		}
+		ch.AllowSameRoot = allowSame != 0
+		ch.HasJoinToken = hasTok != 0
 		ch.LastSeq = uint64(lastSeq)
 		ch.SyncedSeq = uint64(syncedSeq)
 		out = append(out, ch)
@@ -817,6 +903,7 @@ func (s *localStore) listLeafMutes(ctx context.Context) ([][]byte, error) {
 }
 
 func (s *localStore) deleteChannel(ctx context.Context, serverID string, channelID [16]byte) error {
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM messages WHERE server_id = ? AND channel_id = ?`, serverID, channelID[:])
 	_, err := s.db.ExecContext(ctx, `DELETE FROM channels WHERE server_id = ? AND channel_id = ?`, serverID, channelID[:])
 	return err
 }
@@ -864,6 +951,35 @@ func (s *localStore) getLeafRegistration(ctx context.Context, serverID string, l
 		return nil, ErrNotFound
 	}
 	return raw, err
+}
+
+func (s *localStore) ensureLeafRegistrationStub(ctx context.Context, serverID string, leafPub []byte, updatedMs int64) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT OR IGNORE INTO leaf_registrations (server_id, leaf_pub, cosigned_bytes, updated_ms)
+		 VALUES (?, ?, ?, ?)`,
+		serverID, leafPub, []byte{}, updatedMs,
+	)
+	return err
+}
+
+func (s *localStore) listLeafRegistrations(ctx context.Context) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT leaf_pub, server_id FROM leaf_registrations ORDER BY server_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string][]string)
+	for rows.Next() {
+		var leafPub []byte
+		var srvID string
+		if err := rows.Scan(&leafPub, &srvID); err != nil {
+			return nil, err
+		}
+		k := hex.EncodeToString(leafPub)
+		out[k] = append(out[k], srvID)
+	}
+	return out, rows.Err()
 }
 
 type StylePackRow struct {

@@ -130,9 +130,10 @@ func (s *Service) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST "+PathAPILeaves, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			RootPub     string `json:"rootPub"`
-			Label       string `json:"label"`
-			DisplayName string `json:"displayName"`
+			RootPub              string `json:"rootPub"`
+			Label                string `json:"label"`
+			DisplayName          string `json:"displayName"`
+			AutoRegisterServerID string `json:"autoRegisterServerId"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -150,6 +151,13 @@ func (s *Service) Handler() http.Handler {
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
+		}
+		if srvID := strings.TrimSpace(req.AutoRegisterServerID); srvID != "" && s.requireServerAccessNoWrite(r, srvID) {
+			if leafPub, decErr := hex.DecodeString(out.LeafPub); decErr == nil {
+				if _, regErr := s.RegisterLeafOnServer(r.Context(), srvID, leafPub); regErr == nil {
+					out.RegisteredServers = append(out.RegisteredServers, srvID)
+				}
+			}
 		}
 		s.publishStateChanged("leaves", "", req.RootPub)
 		writeJSON(w, http.StatusCreated, out)
@@ -309,11 +317,14 @@ func (s *Service) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST "+PathAPIChannels, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ServerID string `json:"serverId"`
-			LeafPub  string `json:"leafPub"`
-			Slug     string `json:"slug"`
-			Kind     string `json:"kind"`
-			Title    string `json:"title"`
+			ServerID      string `json:"serverId"`
+			LeafPub       string `json:"leafPub"`
+			Slug          string `json:"slug"`
+			Kind          string `json:"kind"`
+			Title         string `json:"title"`
+			JoinPolicy    string `json:"joinPolicy"`
+			AllowSameRoot bool   `json:"allowSameRoot"`
+			JoinToken     string `json:"joinToken"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -327,22 +338,163 @@ func (s *Service) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		info, err := s.CreateChannel(r.Context(), req.ServerID, leafPub, req.Slug, req.Kind, req.Title)
+		info, err := s.CreateChannelWithOptions(r.Context(), CreateChannelOptions{
+			ServerID:      req.ServerID,
+			LeafPub:       leafPub,
+			Slug:          req.Slug,
+			Kind:          req.Kind,
+			Title:         req.Title,
+			JoinPolicy:    req.JoinPolicy,
+			AllowSameRoot: req.AllowSameRoot,
+			JoinToken:     req.JoinToken,
+		})
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
 		s.publishStateChanged("channels", req.ServerID, "")
 		writeJSON(w, http.StatusCreated, map[string]any{
-			"serverId":   req.ServerID,
-			"channelId":  hex.EncodeToString(info.ChannelID[:]),
-			"hostServer": info.HostServer,
-			"slug":       info.Slug,
-			"kind":       info.Kind,
-			"title":      info.Title,
-			"ownerLeaf":  hex.EncodeToString(info.OwnerLeaf),
-			"joinToken":  info.JoinToken,
+			"serverId":      req.ServerID,
+			"channelId":     hex.EncodeToString(info.ChannelID[:]),
+			"hostServer":    info.HostServer,
+			"slug":          info.Slug,
+			"kind":          info.Kind,
+			"title":         info.Title,
+			"ownerLeaf":     hex.EncodeToString(info.OwnerLeaf),
+			"joinToken":     info.JoinToken,
+			"joinPolicy":    info.JoinPolicy,
+			"allowSameRoot": info.AllowSameRoot,
+			"hasJoinToken":  info.HasJoinToken,
 		})
+	})
+	mux.HandleFunc("POST "+PathAPIChannelsUpdate, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID      string  `json:"serverId"`
+			ChannelID     string  `json:"channelId"`
+			ActorLeaf     string  `json:"actorLeaf"`
+			Title         *string `json:"title"`
+			JoinPolicy    *string `json:"joinPolicy"`
+			AllowSameRoot *bool   `json:"allowSameRoot"`
+			RotateToken   bool    `json:"rotateToken"`
+			JoinToken     string  `json:"joinToken"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ActorLeaf) {
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		actorLeaf, err := hex.DecodeString(req.ActorLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		info, newTok, err := s.UpdateChannel(r.Context(), UpdateChannelOptions{
+			ServerID:      req.ServerID,
+			ChannelID:     chID,
+			ActorLeaf:     actorLeaf,
+			Title:         req.Title,
+			JoinPolicy:    req.JoinPolicy,
+			AllowSameRoot: req.AllowSameRoot,
+			RotateToken:   req.RotateToken,
+			JoinToken:     req.JoinToken,
+		})
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		s.publishStateChanged("channels", req.ServerID, "")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"channelId":     hex.EncodeToString(info.ChannelID[:]),
+			"hostServer":    info.HostServer,
+			"slug":          info.Slug,
+			"kind":          info.Kind,
+			"title":         info.Title,
+			"ownerLeaf":     hex.EncodeToString(info.OwnerLeaf),
+			"joinPolicy":    info.JoinPolicy,
+			"allowSameRoot": info.AllowSameRoot,
+			"hasJoinToken":  info.HasJoinToken,
+			"joinToken":     newTok,
+		})
+	})
+	mux.HandleFunc("POST "+PathAPIChannelsInvite, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID   string `json:"serverId"`
+			ChannelID  string `json:"channelId"`
+			ActorLeaf  string `json:"actorLeaf"`
+			TargetLeaf string `json:"targetLeaf"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ActorLeaf) {
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		actorLeaf, err := hex.DecodeString(req.ActorLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		targetLeaf, err := hex.DecodeString(req.TargetLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		info, err := s.InviteToChannel(r.Context(), req.ServerID, chID, actorLeaf, targetLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		s.publishStateChanged("channels", req.ServerID, "")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"channelId":     hex.EncodeToString(info.ChannelID[:]),
+			"joinPolicy":    info.JoinPolicy,
+			"allowSameRoot": info.AllowSameRoot,
+			"hasJoinToken":  info.HasJoinToken,
+		})
+	})
+	mux.HandleFunc("POST "+PathAPIChannelsDelete, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerID  string `json:"serverId"`
+			ChannelID string `json:"channelId"`
+			ActorLeaf string `json:"actorLeaf"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if !s.requireServerAccess(w, r, req.ServerID) || !s.requireLeafAccess(w, r, req.ActorLeaf) {
+			return
+		}
+		chID, err := decodeHexID(req.ChannelID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		actorLeaf, err := hex.DecodeString(req.ActorLeaf)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.DeleteChannel(r.Context(), req.ServerID, chID, actorLeaf); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		s.publishStateChanged("channels", req.ServerID, "")
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 	})
 	mux.HandleFunc("POST "+PathAPIChannelsResolve, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -363,25 +515,31 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"channelId":  hex.EncodeToString(info.ChannelID[:]),
-			"hostServer": info.HostServer,
-			"slug":       info.Slug,
-			"kind":       info.Kind,
-			"title":      info.Title,
-			"ownerLeaf":  hex.EncodeToString(info.OwnerLeaf),
+			"channelId":     hex.EncodeToString(info.ChannelID[:]),
+			"hostServer":    info.HostServer,
+			"slug":          info.Slug,
+			"kind":          info.Kind,
+			"title":         info.Title,
+			"ownerLeaf":     hex.EncodeToString(info.OwnerLeaf),
+			"joinPolicy":    info.JoinPolicy,
+			"allowSameRoot": info.AllowSameRoot,
+			"hasJoinToken":  info.HasJoinToken,
 		})
 	})
 	mux.HandleFunc("POST "+PathAPIChannelsJoin, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ServerID   string `json:"serverId"`
-			LeafPub    string `json:"leafPub"`
-			ChannelID  string `json:"channelId"`
-			HostServer string `json:"hostServer"`
-			Slug       string `json:"slug"`
-			Kind       string `json:"kind"`
-			Title      string `json:"title"`
-			OwnerLeaf  string `json:"ownerLeaf"`
-			Token      string `json:"token"`
+			ServerID      string `json:"serverId"`
+			LeafPub       string `json:"leafPub"`
+			ChannelID     string `json:"channelId"`
+			HostServer    string `json:"hostServer"`
+			Slug          string `json:"slug"`
+			Kind          string `json:"kind"`
+			Title         string `json:"title"`
+			OwnerLeaf     string `json:"ownerLeaf"`
+			JoinPolicy    string `json:"joinPolicy"`
+			AllowSameRoot bool   `json:"allowSameRoot"`
+			HasJoinToken  bool   `json:"hasJoinToken"`
+			Token         string `json:"token"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -405,12 +563,15 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		joinedSeq, err := s.JoinChannel(r.Context(), req.ServerID, leafPub, protocol.ChannelInfo{
-			ChannelID:  chID,
-			HostServer: req.HostServer,
-			Slug:       req.Slug,
-			Kind:       req.Kind,
-			Title:      req.Title,
-			OwnerLeaf:  ownerLeaf,
+			ChannelID:     chID,
+			HostServer:    req.HostServer,
+			Slug:          req.Slug,
+			Kind:          req.Kind,
+			Title:         req.Title,
+			OwnerLeaf:     ownerLeaf,
+			JoinPolicy:    req.JoinPolicy,
+			AllowSameRoot: req.AllowSameRoot,
+			HasJoinToken:  req.HasJoinToken,
 		}, req.Token)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)

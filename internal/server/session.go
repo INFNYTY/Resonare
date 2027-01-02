@@ -273,6 +273,12 @@ func (st *sessionState) handleRequest(req *protocol.RPCRequest) {
 		st.handleChannelJoin(req)
 	case protocol.MethodChannelLeave:
 		st.handleChannelLeave(req)
+	case protocol.MethodChannelUpdate:
+		st.handleChannelUpdate(req)
+	case protocol.MethodChannelInvite:
+		st.handleChannelInvite(req)
+	case protocol.MethodChannelDelete:
+		st.handleChannelDelete(req)
 	case protocol.MethodChannelSetRole:
 		st.handleChannelSetRole(req)
 	case protocol.MethodChannelBan:
@@ -419,12 +425,20 @@ func (st *sessionState) handleAuth(req *protocol.RPCRequest) {
 	st.registered = err == nil
 	st.botDeclared = payload.IsBot
 	st.rootPub = append([]byte(nil), payload.RootPub...)
+	var regLeaves [][]byte
 	if st.registered {
 		st.attachHub()
+		if leaves, lErr := st.srv.cfg.Store.ListActiveLeavesByRoot(st.ctx, st.rootPub); lErr == nil {
+			regLeaves = make([][]byte, 0, len(leaves))
+			for _, lf := range leaves {
+				regLeaves = append(regLeaves, lf.LeafPub)
+			}
+		}
 	}
 	st.sendOK(req.ReqID, protocol.AuthResult{
-		Registered: st.registered,
-		RootPub:    st.rootPub,
+		Registered:       st.registered,
+		RootPub:          st.rootPub,
+		RegisteredLeaves: regLeaves,
 	})
 }
 
@@ -749,17 +763,40 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		title = addr.Slug
 	}
 
+	joinPolicy := strings.TrimSpace(params.JoinPolicy)
+	if joinPolicy == "" {
+		joinPolicy = protocol.JoinPolicyToken
+	}
+	if joinPolicy != protocol.JoinPolicyToken && joinPolicy != protocol.JoinPolicyInviteOnly {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid join policy")
+		return
+	}
+	allowSameRoot := params.AllowSameRoot
+
 	var joinToken string
 	var joinTokenHash []byte
 	if params.Kind == protocol.ChannelKindPrivate {
-		tokBytes, err := crypto.RandomBytes(JoinTokenBytes)
-		if err != nil {
-			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
-			return
+		if joinPolicy == protocol.JoinPolicyToken {
+			if len(params.JoinTokenHash) > 0 {
+				if len(params.JoinTokenHash) != 32 {
+					st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid join token hash length")
+					return
+				}
+				joinTokenHash = append([]byte(nil), params.JoinTokenHash...)
+			} else {
+				tokBytes, err := crypto.RandomBytes(JoinTokenBytes)
+				if err != nil {
+					st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+					return
+				}
+				joinToken = encodeBase64URL(tokBytes)
+				h := crypto.HashToken([]byte(joinToken))
+				joinTokenHash = h[:]
+			}
 		}
-		joinToken = encodeBase64URL(tokBytes)
-		h := crypto.HashToken([]byte(joinToken))
-		joinTokenHash = h[:]
+	} else {
+		joinPolicy = protocol.JoinPolicyToken
+		allowSameRoot = false
 	}
 
 	chID := newUUIDv7()
@@ -770,6 +807,8 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		Kind:          params.Kind,
 		Title:         title,
 		JoinTokenHash: joinTokenHash,
+		JoinPolicy:    joinPolicy,
+		AllowSameRoot: allowSameRoot,
 		NextSeq:       0,
 		CreatedAtMs:   nowMs,
 	}
@@ -792,16 +831,59 @@ func (st *sessionState) handleChannelCreate(req *protocol.RPCRequest) {
 		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
 		return
 	}
-	st.sendOK(req.ReqID, protocol.ChannelInfo{
-		ChannelID:  rec.ChannelID,
-		HostServer: rec.HostServer,
-		Slug:       rec.Slug,
-		Kind:       rec.Kind,
-		Title:      rec.Title,
-		OwnerLeaf:  params.CreatorLeaf,
-		JoinToken:  joinToken,
-		NextSeq:    rec.NextSeq,
+	info := channelInfoFromRecord(rec, params.CreatorLeaf)
+	info.JoinToken = joinToken
+	st.sendOK(req.ReqID, info)
+}
+
+func channelInfoFromRecord(ch store.ChannelRecord, ownerLeaf []byte) protocol.ChannelInfo {
+	jp := ch.JoinPolicy
+	if jp == "" {
+		jp = protocol.JoinPolicyToken
+	}
+	return protocol.ChannelInfo{
+		ChannelID:     ch.ChannelID,
+		HostServer:    ch.HostServer,
+		Slug:          ch.Slug,
+		Kind:          ch.Kind,
+		Title:         ch.Title,
+		OwnerLeaf:     ownerLeaf,
+		JoinPolicy:    jp,
+		AllowSameRoot: ch.AllowSameRoot,
+		HasJoinToken:  len(ch.JoinTokenHash) == 32,
+		NextSeq:       ch.NextSeq,
+	}
+}
+
+func (st *sessionState) findChannelOwnerLeaf(channelID [16]byte) []byte {
+	members, err := st.srv.cfg.Store.ListActiveMembers(st.ctx, channelID)
+	if err != nil {
+		return nil
+	}
+	for _, m := range members {
+		if m.Role == protocol.MemberRoleOwner {
+			return m.LeafPub
+		}
+	}
+	return nil
+}
+
+func (st *sessionState) pushEventToRoots(roots [][]byte, eventName string, data any) {
+	rawData, err := protocol.MarshalCBOR(data)
+	if err != nil {
+		return
+	}
+	rawFrame, err := protocol.MarshalCBOR(protocol.WireFrame{
+		Kind: protocol.FrameKindEvent,
+		Event: &protocol.ServerEvent{
+			Event: eventName,
+			Data:  rawData,
+		},
 	})
+	if err != nil {
+		return
+	}
+	st.srv.hub.FanoutRoots(roots, 0, rawFrame)
 }
 
 func (st *sessionState) handleChannelResolve(req *protocol.RPCRequest) {
@@ -836,34 +918,29 @@ func (st *sessionState) handleChannelResolve(req *protocol.RPCRequest) {
 		return
 	}
 	if ch.Kind == protocol.ChannelKindPrivate {
-		tok := strings.TrimSpace(addr.Token)
-		if tok == "" {
-			tok = strings.TrimSpace(params.Token)
+		allowedSameRoot := false
+		if banned, bErr := st.srv.cfg.Store.IsRootBanned(st.ctx, ch.ChannelID, st.rootPub); bErr == nil && !banned {
+			if existing, eErr := st.srv.cfg.Store.ListActiveMembersByRoot(st.ctx, ch.ChannelID, st.rootPub); eErr == nil && len(existing) > 0 {
+				allowedSameRoot = true
+			}
 		}
-		h := crypto.HashToken([]byte(tok))
-		if tok == "" || subtle.ConstantTimeCompare(h[:], ch.JoinTokenHash) != 1 {
-			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "invalid private channel token")
-			return
-		}
-	}
-	var ownerLeaf []byte
-	if members, mErr := st.srv.cfg.Store.ListActiveMembers(st.ctx, ch.ChannelID); mErr == nil {
-		for _, m := range members {
-			if m.Role == protocol.MemberRoleOwner {
-				ownerLeaf = m.LeafPub
-				break
+		if !allowedSameRoot {
+			if ch.JoinPolicy == protocol.JoinPolicyInviteOnly || len(ch.JoinTokenHash) != 32 {
+				st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "channel is invite-only")
+				return
+			}
+			tok := strings.TrimSpace(addr.Token)
+			if tok == "" {
+				tok = strings.TrimSpace(params.Token)
+			}
+			h := crypto.HashToken([]byte(tok))
+			if tok == "" || subtle.ConstantTimeCompare(h[:], ch.JoinTokenHash) != 1 {
+				st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "invalid private channel token")
+				return
 			}
 		}
 	}
-	st.sendOK(req.ReqID, protocol.ChannelInfo{
-		ChannelID:  ch.ChannelID,
-		HostServer: ch.HostServer,
-		Slug:       ch.Slug,
-		Kind:       ch.Kind,
-		Title:      ch.Title,
-		OwnerLeaf:  ownerLeaf,
-		NextSeq:    ch.NextSeq,
-	})
+	st.sendOK(req.ReqID, channelInfoFromRecord(ch, st.findChannelOwnerLeaf(ch.ChannelID)))
 }
 
 func (st *sessionState) handleChannelJoin(req *protocol.RPCRequest) {
@@ -892,10 +969,35 @@ func (st *sessionState) handleChannelJoin(req *protocol.RPCRequest) {
 		return
 	}
 	if ch.Kind == protocol.ChannelKindPrivate {
-		h := crypto.HashToken([]byte(params.Token))
-		if subtle.ConstantTimeCompare(h[:], ch.JoinTokenHash) != 1 {
-			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "invalid private channel token")
+		if banned, bErr := st.srv.cfg.Store.IsRootBanned(st.ctx, params.ChannelID, st.rootPub); bErr != nil {
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, bErr.Error())
 			return
+		} else if banned {
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "banned from channel")
+			return
+		}
+		allowWithoutToken := false
+		if existing, eErr := st.srv.cfg.Store.ListActiveMembersByRoot(st.ctx, params.ChannelID, st.rootPub); eErr == nil && len(existing) > 0 {
+			for _, em := range existing {
+				if em.Role == protocol.MemberRoleOwner || em.Role == protocol.MemberRoleAdmin {
+					allowWithoutToken = true
+					break
+				}
+			}
+			if !allowWithoutToken && ch.AllowSameRoot {
+				allowWithoutToken = true
+			}
+		}
+		if !allowWithoutToken {
+			if ch.JoinPolicy == protocol.JoinPolicyInviteOnly || len(ch.JoinTokenHash) != 32 {
+				st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "channel is invite-only")
+				return
+			}
+			h := crypto.HashToken([]byte(params.Token))
+			if params.Token == "" || subtle.ConstantTimeCompare(h[:], ch.JoinTokenHash) != 1 {
+				st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "invalid private channel token")
+				return
+			}
 		}
 	}
 	joinedSeq, err := st.srv.cfg.Store.JoinChannel(st.ctx, store.MemberRecord{
@@ -917,6 +1019,220 @@ func (st *sessionState) handleChannelJoin(req *protocol.RPCRequest) {
 		return
 	}
 	st.sendOK(req.ReqID, map[string]any{"joined_seq": joinedSeq})
+}
+
+func (st *sessionState) handleChannelUpdate(req *protocol.RPCRequest) {
+	if !st.requireRegistered(req.ReqID) {
+		return
+	}
+	var params protocol.ChannelUpdateParams
+	if err := protocol.UnmarshalCBOR(req.Params, &params); err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
+		return
+	}
+	if !st.requireOwnedActiveLeaf(req.ReqID, params.ActorLeaf) {
+		return
+	}
+	ch, err := st.srv.cfg.Store.GetChannelByID(st.ctx, params.ChannelID)
+	if errors.Is(err, store.ErrNotFound) {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "channel not found")
+		return
+	}
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	if ch.Kind == protocol.ChannelKindDM {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "cannot update dm channel")
+		return
+	}
+	mem, err := st.srv.cfg.Store.GetMember(st.ctx, params.ChannelID, params.ActorLeaf)
+	if err != nil || mem.State != store.MemberStateActive || (mem.Role != protocol.MemberRoleOwner && mem.Role != protocol.MemberRoleAdmin) {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "only owner or admin can update channel")
+		return
+	}
+
+	nextTitle := ch.Title
+	if params.Title != nil {
+		trimmed := strings.TrimSpace(*params.Title)
+		if trimmed != "" {
+			nextTitle = trimmed
+		}
+	}
+	nextPolicy := ch.JoinPolicy
+	if nextPolicy == "" {
+		nextPolicy = protocol.JoinPolicyToken
+	}
+	if params.JoinPolicy != nil {
+		jp := strings.TrimSpace(*params.JoinPolicy)
+		if jp != protocol.JoinPolicyToken && jp != protocol.JoinPolicyInviteOnly {
+			st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid join policy")
+			return
+		}
+		if ch.Kind == protocol.ChannelKindPrivate {
+			nextPolicy = jp
+		}
+	}
+	nextSameRoot := ch.AllowSameRoot
+	if params.AllowSameRoot != nil && ch.Kind == protocol.ChannelKindPrivate {
+		nextSameRoot = *params.AllowSameRoot
+	}
+
+	updateTokenHash := false
+	var nextTokenHash []byte
+	if ch.Kind == protocol.ChannelKindPrivate {
+		if nextPolicy == protocol.JoinPolicyInviteOnly {
+			updateTokenHash = true
+			nextTokenHash = nil
+		} else if params.SetTokenHash {
+			if len(params.JoinTokenHash) != 0 && len(params.JoinTokenHash) != 32 {
+				st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "invalid join token hash length")
+				return
+			}
+			updateTokenHash = true
+			nextTokenHash = append([]byte(nil), params.JoinTokenHash...)
+		}
+		finalHashEmpty := (updateTokenHash && len(nextTokenHash) != 32) || (!updateTokenHash && len(ch.JoinTokenHash) != 32)
+		if nextPolicy == protocol.JoinPolicyToken && finalHashEmpty {
+			st.sendErr(req.ReqID, protocol.ErrCodeMalformed, "token hash required for token join policy")
+			return
+		}
+	}
+
+	updated, err := st.srv.cfg.Store.UpdateChannel(st.ctx, params.ChannelID, nextTitle, nextPolicy, nextSameRoot, updateTokenHash, nextTokenHash)
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	info := channelInfoFromRecord(updated, st.findChannelOwnerLeaf(updated.ChannelID))
+	if members, mErr := st.srv.cfg.Store.ListActiveMembers(st.ctx, updated.ChannelID); mErr == nil {
+		roots := make([][]byte, 0, len(members))
+		for _, m := range members {
+			roots = append(roots, m.RootPub)
+		}
+		st.pushEventToRoots(roots, protocol.EventChannelUpdated, info)
+	}
+	st.sendOK(req.ReqID, info)
+}
+
+func (st *sessionState) handleChannelInvite(req *protocol.RPCRequest) {
+	if !st.requireRegistered(req.ReqID) {
+		return
+	}
+	var params protocol.ChannelInviteParams
+	if err := protocol.UnmarshalCBOR(req.Params, &params); err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
+		return
+	}
+	if !st.requireOwnedActiveLeaf(req.ReqID, params.ActorLeaf) {
+		return
+	}
+	ch, err := st.srv.cfg.Store.GetChannelByID(st.ctx, params.ChannelID)
+	if errors.Is(err, store.ErrNotFound) {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "channel not found")
+		return
+	}
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	if ch.Kind == protocol.ChannelKindDM || ch.Kind == protocol.ChannelKindPersonal {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "cannot invite to this channel kind")
+		return
+	}
+	actorMem, err := st.srv.cfg.Store.GetMember(st.ctx, params.ChannelID, params.ActorLeaf)
+	if err != nil || actorMem.State != store.MemberStateActive || (actorMem.Role != protocol.MemberRoleOwner && actorMem.Role != protocol.MemberRoleAdmin) {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "only owner or admin can invite members")
+		return
+	}
+	targetLeaf, err := st.srv.cfg.Store.GetLeaf(st.ctx, params.TargetLeaf)
+	if errors.Is(err, store.ErrNotFound) || targetLeaf.Status != store.StatusActive {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "target callsign not registered on this relay")
+		return
+	}
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	if banned, bErr := st.srv.cfg.Store.IsRootBanned(st.ctx, params.ChannelID, targetLeaf.RootPub); bErr != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, bErr.Error())
+		return
+	} else if banned {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "target is banned from channel")
+		return
+	}
+	joinedSeq, err := st.srv.cfg.Store.JoinChannel(st.ctx, store.MemberRecord{
+		ChannelID: params.ChannelID,
+		LeafPub:   targetLeaf.LeafPub,
+		RootPub:   targetLeaf.RootPub,
+		Role:      protocol.MemberRoleMember,
+		State:     store.MemberStateActive,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrChannelBanned):
+			st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "target is banned from channel")
+		case errors.Is(err, store.ErrConflict):
+			st.sendErr(req.ReqID, protocol.ErrCodeConflict, "already a member")
+		default:
+			st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		}
+		return
+	}
+	info := channelInfoFromRecord(ch, st.findChannelOwnerLeaf(ch.ChannelID))
+	st.pushEventToRoots([][]byte{targetLeaf.RootPub}, protocol.EventChannelInvited, protocol.ChannelInvitedEvent{
+		Channel:    info,
+		TargetLeaf: targetLeaf.LeafPub,
+	})
+	st.sendOK(req.ReqID, map[string]any{
+		"joined_seq": joinedSeq,
+		"channel":    info,
+	})
+}
+
+func (st *sessionState) handleChannelDelete(req *protocol.RPCRequest) {
+	if !st.requireRegistered(req.ReqID) {
+		return
+	}
+	var params protocol.ChannelDeleteParams
+	if err := protocol.UnmarshalCBOR(req.Params, &params); err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeMalformed, err.Error())
+		return
+	}
+	if !st.requireOwnedActiveLeaf(req.ReqID, params.ActorLeaf) {
+		return
+	}
+	ch, err := st.srv.cfg.Store.GetChannelByID(st.ctx, params.ChannelID)
+	if errors.Is(err, store.ErrNotFound) {
+		st.sendErr(req.ReqID, protocol.ErrCodeNotFound, "channel not found")
+		return
+	}
+	if err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	if ch.Kind == protocol.ChannelKindDM {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "cannot delete dm channel")
+		return
+	}
+	actorMem, err := st.srv.cfg.Store.GetMember(st.ctx, params.ChannelID, params.ActorLeaf)
+	if err != nil || actorMem.State != store.MemberStateActive || actorMem.Role != protocol.MemberRoleOwner {
+		st.sendErr(req.ReqID, protocol.ErrCodeForbidden, "only channel owner can delete channel")
+		return
+	}
+	members, _ := st.srv.cfg.Store.ListActiveMembers(st.ctx, params.ChannelID)
+	roots := make([][]byte, 0, len(members))
+	for _, m := range members {
+		roots = append(roots, m.RootPub)
+	}
+	if err := st.srv.cfg.Store.DeleteChannel(st.ctx, params.ChannelID); err != nil {
+		st.sendErr(req.ReqID, protocol.ErrCodeInternal, err.Error())
+		return
+	}
+	st.pushEventToRoots(roots, protocol.EventChannelDeleted, protocol.ChannelDeletedEvent{
+		ChannelID: params.ChannelID,
+	})
+	st.sendOK(req.ReqID, map[string]bool{"deleted": true})
 }
 
 func (st *sessionState) handleChannelLeave(req *protocol.RPCRequest) {

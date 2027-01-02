@@ -40,10 +40,14 @@ func (a *Adapter) ensureOptionalColumns(ctx context.Context) {
 	if a.dialect.Name == "postgres" {
 		_, _ = a.db.ExecContext(ctx, `ALTER TABLE media_objects ADD COLUMN IF NOT EXISTS upload_state TEXT NOT NULL DEFAULT 'committed'`)
 		_, _ = a.db.ExecContext(ctx, `ALTER TABLE media_objects ADD COLUMN IF NOT EXISTS uploader_leaf BYTEA`)
+		_, _ = a.db.ExecContext(ctx, `ALTER TABLE channels ADD COLUMN IF NOT EXISTS join_policy TEXT NOT NULL DEFAULT 'token'`)
+		_, _ = a.db.ExecContext(ctx, `ALTER TABLE channels ADD COLUMN IF NOT EXISTS allow_same_root BIGINT NOT NULL DEFAULT 0`)
 		return
 	}
 	_, _ = a.db.ExecContext(ctx, `ALTER TABLE media_objects ADD COLUMN upload_state TEXT NOT NULL DEFAULT 'committed'`)
 	_, _ = a.db.ExecContext(ctx, `ALTER TABLE media_objects ADD COLUMN uploader_leaf BLOB`)
+	_, _ = a.db.ExecContext(ctx, `ALTER TABLE channels ADD COLUMN join_policy TEXT NOT NULL DEFAULT 'token'`)
+	_, _ = a.db.ExecContext(ctx, `ALTER TABLE channels ADD COLUMN allow_same_root INTEGER NOT NULL DEFAULT 0`)
 }
 
 func (a *Adapter) Close() error {
@@ -332,6 +336,28 @@ func (a *Adapter) GetLeaf(ctx context.Context, leafPub []byte) (store.LeafRecord
 	return rec, err
 }
 
+func (a *Adapter) ListActiveLeavesByRoot(ctx context.Context, rootPub []byte) ([]store.LeafRecord, error) {
+	query := fmt.Sprintf(
+		`SELECT leaf_pub, root_pub, agreement_pub, status, cosigned_bytes, created_at_ms
+		 FROM leaf_identities WHERE root_pub = %s AND status = %s ORDER BY created_at_ms ASC`,
+		a.p(1), a.p(2),
+	)
+	rows, err := a.db.QueryContext(ctx, query, rootPub, store.StatusActive)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.LeafRecord
+	for rows.Next() {
+		var rec store.LeafRecord
+		if err := rows.Scan(&rec.LeafPub, &rec.RootPub, &rec.AgreementPub, &rec.Status, &rec.CosignedBytes, &rec.CreatedAtMs); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
 func (a *Adapter) RetireLeaf(ctx context.Context, leafPub []byte) error {
 	query := fmt.Sprintf(`UPDATE leaf_identities SET status = %s WHERE leaf_pub = %s`, a.p(1), a.p(2))
 	res, err := a.db.ExecContext(ctx, query, store.StatusRetired, leafPub)
@@ -398,15 +424,19 @@ func (a *Adapter) CreateChannel(ctx context.Context, ch store.ChannelRecord, own
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	joinPolicy := ch.JoinPolicy
+	if joinPolicy == "" {
+		joinPolicy = protocol.JoinPolicyToken
+	}
 	insCh := fmt.Sprintf(
-		`INSERT INTO channels (channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms)
-		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s)`,
-		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7), a.p(8),
+		`INSERT INTO channels (channel_id, host_server, slug, kind, title, join_token_hash, join_policy, allow_same_root, next_seq, created_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
+		a.p(1), a.p(2), a.p(3), a.p(4), a.p(5), a.p(6), a.p(7), a.p(8), a.p(9), a.p(10),
 	)
 	if _, err := tx.ExecContext(
 		ctx, insCh,
 		ch.ChannelID[:], ch.HostServer, ch.Slug, ch.Kind, ch.Title,
-		nullableBytes(ch.JoinTokenHash), int64(ch.NextSeq), ch.CreatedAtMs,
+		nullableBytes(ch.JoinTokenHash), joinPolicy, boolToInt(ch.AllowSameRoot), int64(ch.NextSeq), ch.CreatedAtMs,
 	); err != nil {
 		if isUniqueViolation(err) {
 			return store.ErrConflict
@@ -429,22 +459,66 @@ func (a *Adapter) CreateChannel(ctx context.Context, ch store.ChannelRecord, own
 	return tx.Commit()
 }
 
+func (a *Adapter) UpdateChannel(ctx context.Context, channelID [16]byte, title string, joinPolicy string, allowSameRoot bool, updateTokenHash bool, tokenHash []byte) (store.ChannelRecord, error) {
+	if joinPolicy == "" {
+		joinPolicy = protocol.JoinPolicyToken
+	}
+	var err error
+	if updateTokenHash {
+		query := fmt.Sprintf(
+			`UPDATE channels SET title = %s, join_policy = %s, allow_same_root = %s, join_token_hash = %s WHERE channel_id = %s`,
+			a.p(1), a.p(2), a.p(3), a.p(4), a.p(5),
+		)
+		_, err = a.db.ExecContext(ctx, query, title, joinPolicy, boolToInt(allowSameRoot), nullableBytes(tokenHash), channelID[:])
+	} else {
+		query := fmt.Sprintf(
+			`UPDATE channels SET title = %s, join_policy = %s, allow_same_root = %s WHERE channel_id = %s`,
+			a.p(1), a.p(2), a.p(3), a.p(4),
+		)
+		_, err = a.db.ExecContext(ctx, query, title, joinPolicy, boolToInt(allowSameRoot), channelID[:])
+	}
+	if err != nil {
+		return store.ChannelRecord{}, err
+	}
+	return a.GetChannelByID(ctx, channelID)
+}
+
+func (a *Adapter) DeleteChannel(ctx context.Context, channelID [16]byte) error {
+	query := fmt.Sprintf(`DELETE FROM channels WHERE channel_id = %s`, a.p(1))
+	res, err := a.db.ExecContext(ctx, query, channelID[:])
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
 func scanChannel(scanner interface{ Scan(...any) error }) (store.ChannelRecord, error) {
 	var rec store.ChannelRecord
 	var idRaw, hashRaw []byte
-	var nextSeq int64
-	if err := scanner.Scan(&idRaw, &rec.HostServer, &rec.Slug, &rec.Kind, &rec.Title, &hashRaw, &nextSeq, &rec.CreatedAtMs); err != nil {
+	var allowSameRoot, nextSeq int64
+	if err := scanner.Scan(&idRaw, &rec.HostServer, &rec.Slug, &rec.Kind, &rec.Title, &hashRaw, &rec.JoinPolicy, &allowSameRoot, &nextSeq, &rec.CreatedAtMs); err != nil {
 		return rec, err
 	}
 	rec.ChannelID = toID(idRaw)
 	rec.JoinTokenHash = hashRaw
+	if rec.JoinPolicy == "" {
+		rec.JoinPolicy = protocol.JoinPolicyToken
+	}
+	rec.AllowSameRoot = intToBool(allowSameRoot)
 	rec.NextSeq = uint64(nextSeq)
 	return rec, nil
 }
 
 func (a *Adapter) GetChannelByID(ctx context.Context, channelID [16]byte) (store.ChannelRecord, error) {
 	query := fmt.Sprintf(
-		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms
+		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, join_policy, allow_same_root, next_seq, created_at_ms
 		 FROM channels WHERE channel_id = %s`,
 		a.p(1),
 	)
@@ -457,7 +531,7 @@ func (a *Adapter) GetChannelByID(ctx context.Context, channelID [16]byte) (store
 
 func (a *Adapter) ResolveChannelBySlug(ctx context.Context, slug string) (store.ChannelRecord, error) {
 	query := fmt.Sprintf(
-		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms
+		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, join_policy, allow_same_root, next_seq, created_at_ms
 		 FROM channels WHERE slug = %s`,
 		a.p(1),
 	)
@@ -470,7 +544,7 @@ func (a *Adapter) ResolveChannelBySlug(ctx context.Context, slug string) (store.
 
 func (a *Adapter) ListPublicChannels(ctx context.Context) ([]store.ChannelRecord, error) {
 	query := fmt.Sprintf(
-		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms
+		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, join_policy, allow_same_root, next_seq, created_at_ms
 		 FROM channels WHERE kind = %s ORDER BY created_at_ms ASC`,
 		a.p(1),
 	)
@@ -493,7 +567,7 @@ func (a *Adapter) ListPublicChannels(ctx context.Context) ([]store.ChannelRecord
 
 func (a *Adapter) ListChannelsByRoot(ctx context.Context, rootPub []byte) ([]store.ChannelRecord, error) {
 	query := fmt.Sprintf(
-		`SELECT DISTINCT c.channel_id, c.host_server, c.slug, c.kind, c.title, c.join_token_hash, c.next_seq, c.created_at_ms
+		`SELECT DISTINCT c.channel_id, c.host_server, c.slug, c.kind, c.title, c.join_token_hash, c.join_policy, c.allow_same_root, c.next_seq, c.created_at_ms
 		 FROM channels c
 		 JOIN channel_members m ON m.channel_id = c.channel_id
 		 WHERE m.root_pub = %s AND m.state = %s
@@ -1685,7 +1759,7 @@ func (a *Adapter) ListAllLeaves(ctx context.Context) ([]store.LeafRecord, error)
 func (a *Adapter) ListChannels(ctx context.Context) ([]store.ChannelRecord, error) {
 	rows, err := a.db.QueryContext(
 		ctx,
-		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, next_seq, created_at_ms
+		`SELECT channel_id, host_server, slug, kind, title, join_token_hash, join_policy, allow_same_root, next_seq, created_at_ms
 		 FROM channels ORDER BY created_at_ms DESC`,
 	)
 	if err != nil {

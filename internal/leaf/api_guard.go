@@ -27,6 +27,21 @@ func (s *Service) requireRootAccess(w http.ResponseWriter, r *http.Request, root
 	return true
 }
 
+func (s *Service) requireServerAccessNoWrite(r *http.Request, serverID string) bool {
+	u, ok := userFromContext(r.Context())
+	if !ok || u.Role == LocalRoleAdmin {
+		return true
+	}
+	if serverID == "" {
+		return false
+	}
+	srv, err := s.store.getServer(r.Context(), serverID)
+	if err != nil {
+		return false
+	}
+	return u.CanAccessRoot(hex.EncodeToString(srv.RootPub))
+}
+
 func (s *Service) requireServerAccess(w http.ResponseWriter, r *http.Request, serverID string) bool {
 	u, ok := userFromContext(r.Context())
 	if !ok || u.Role == LocalRoleAdmin {

@@ -66,6 +66,8 @@ var SQLiteDialect = Dialect{
 			kind TEXT NOT NULL,
 			title TEXT NOT NULL,
 			join_token_hash BLOB,
+			join_policy TEXT NOT NULL DEFAULT 'token',
+			allow_same_root INTEGER NOT NULL DEFAULT 0,
 			next_seq INTEGER NOT NULL DEFAULT 0,
 			created_at_ms INTEGER NOT NULL
 		) STRICT`,
@@ -200,6 +202,8 @@ var PostgresDialect = Dialect{
 			kind TEXT NOT NULL,
 			title TEXT NOT NULL,
 			join_token_hash BYTEA,
+			join_policy TEXT NOT NULL DEFAULT 'token',
+			allow_same_root BIGINT NOT NULL DEFAULT 0,
 			next_seq BIGINT NOT NULL DEFAULT 0,
 			created_at_ms BIGINT NOT NULL
 		)`,

@@ -28,6 +28,8 @@ const (
 	VaultLeafAgreeAAD     = "resonare-leaf-agree-key"
 	VaultDMKeyAAD         = "resonare-dm-key"
 	VaultLANKeyAAD        = "resonare-lan-key"
+	VaultJoinTokenAAD     = "resonare-join-token"
+	LocalJoinTokenBytes   = 16
 
 	BackupMagic         = "RSONEXP2"
 	BackupFormatVersion = uint16(2)
@@ -62,8 +64,11 @@ const (
 	EventSynced       = "channel.synced"
 	EventDMRequest    = "dm.request"
 	EventDMState      = "dm.state"
-	EventChannelBan   = "channel.banned"
-	EventAdminAlert   = "channel.admin_alert"
+	EventChannelBan     = "channel.banned"
+	EventAdminAlert     = "channel.admin_alert"
+	EventChannelUpdated = "channel.updated"
+	EventChannelDeleted = "channel.deleted"
+	EventChannelInvited = "channel.invited"
 	EventRetracted    = "message.retracted"
 	EventStateChanged = "station.state_changed"
 
@@ -82,6 +87,9 @@ const (
 	PathAPIChannelsResolve   = "/api/channels/resolve"
 	PathAPIChannelsJoin      = "/api/channels/join"
 	PathAPIChannelsLeave     = "/api/channels/leave"
+	PathAPIChannelsUpdate    = "/api/channels/update"
+	PathAPIChannelsInvite    = "/api/channels/invite"
+	PathAPIChannelsDelete    = "/api/channels/delete"
 	PathAPIChannelsMembers   = "/api/channels/members"
 	PathAPIChannelsRole      = "/api/channels/role"
 	PathAPIChannelsBan       = "/api/channels/ban"

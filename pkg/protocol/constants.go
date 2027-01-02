@@ -59,6 +59,9 @@ const (
 	MethodChannelResolve = "channel.resolve"
 	MethodChannelJoin    = "channel.join"
 	MethodChannelLeave       = "channel.leave"
+	MethodChannelUpdate      = "channel.update"
+	MethodChannelInvite      = "channel.invite"
+	MethodChannelDelete      = "channel.delete"
 	MethodChannelSetRole     = "channel.set_role"
 	MethodChannelBan         = "channel.ban"
 	MethodMessageSend        = "message.send"
@@ -85,6 +88,9 @@ const (
 	EventChannelMemberRemoved = "channel.member_removed"
 	EventChannelBanned        = "channel.banned"
 	EventAdminAlert           = "channel.admin_alert"
+	EventChannelUpdated       = "channel.updated"
+	EventChannelDeleted       = "channel.deleted"
+	EventChannelInvited       = "channel.invited"
 	EventDMRequest            = "dm.request"
 	EventDMState              = "dm.state"
 	EventSyncBridgeOpened     = "sync_bridge.opened"
@@ -114,6 +120,9 @@ const (
 	MemberRoleOwner  = "owner"
 	MemberRoleAdmin  = "admin"
 	MemberRoleMember = "member"
+
+	JoinPolicyToken      = "token"
+	JoinPolicyInviteOnly = "invite_only"
 )
 
 var (

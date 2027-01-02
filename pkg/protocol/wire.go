@@ -72,8 +72,9 @@ type AuthParams struct {
 }
 
 type AuthResult struct {
-	Registered bool   `cbor:"reg"`
-	RootPub    []byte `cbor:"rp"`
+	Registered       bool     `cbor:"reg"`
+	RootPub          []byte   `cbor:"rp"`
+	RegisteredLeaves [][]byte `cbor:"reg_leaves,omitempty"`
 }
 
 type ServerPolicyPayload struct {
@@ -119,21 +120,57 @@ type ProfileUpdateParams struct {
 }
 
 type ChannelInfo struct {
-	ChannelID  [16]byte `cbor:"ch"`
-	HostServer string   `cbor:"host"`
-	Slug       string   `cbor:"slug"`
-	Kind       string   `cbor:"kind"`
-	Title      string   `cbor:"title"`
-	OwnerLeaf  []byte   `cbor:"owner,omitempty"`
-	JoinToken  string   `cbor:"tok,omitempty"`
-	NextSeq    uint64   `cbor:"seq"`
+	ChannelID     [16]byte `cbor:"ch"`
+	HostServer    string   `cbor:"host"`
+	Slug          string   `cbor:"slug"`
+	Kind          string   `cbor:"kind"`
+	Title         string   `cbor:"title"`
+	OwnerLeaf     []byte   `cbor:"owner,omitempty"`
+	JoinToken     string   `cbor:"tok,omitempty"`
+	JoinPolicy    string   `cbor:"jpol,omitempty"`
+	AllowSameRoot bool     `cbor:"same_root,omitempty"`
+	HasJoinToken  bool     `cbor:"has_tok,omitempty"`
+	NextSeq       uint64   `cbor:"seq"`
 }
 
 type ChannelCreateParams struct {
-	Slug       string `cbor:"slug"`
-	Kind       string `cbor:"kind"`
-	Title      string `cbor:"title"`
-	CreatorLeaf []byte `cbor:"leaf"`
+	Slug          string `cbor:"slug"`
+	Kind          string `cbor:"kind"`
+	Title         string `cbor:"title"`
+	CreatorLeaf   []byte `cbor:"leaf"`
+	JoinTokenHash []byte `cbor:"tok_hash,omitempty"`
+	JoinPolicy    string `cbor:"jpol,omitempty"`
+	AllowSameRoot bool   `cbor:"same_root,omitempty"`
+}
+
+type ChannelUpdateParams struct {
+	ChannelID     [16]byte `cbor:"ch"`
+	ActorLeaf     []byte   `cbor:"leaf"`
+	Title         *string  `cbor:"title,omitempty"`
+	JoinPolicy    *string  `cbor:"jpol,omitempty"`
+	AllowSameRoot *bool    `cbor:"same_root,omitempty"`
+	SetTokenHash  bool     `cbor:"set_tok,omitempty"`
+	JoinTokenHash []byte   `cbor:"tok_hash,omitempty"`
+}
+
+type ChannelInviteParams struct {
+	ChannelID  [16]byte `cbor:"ch"`
+	ActorLeaf  []byte   `cbor:"leaf"`
+	TargetLeaf []byte   `cbor:"target"`
+}
+
+type ChannelDeleteParams struct {
+	ChannelID [16]byte `cbor:"ch"`
+	ActorLeaf []byte   `cbor:"leaf"`
+}
+
+type ChannelInvitedEvent struct {
+	Channel    ChannelInfo `cbor:"channel"`
+	TargetLeaf []byte      `cbor:"target"`
+}
+
+type ChannelDeletedEvent struct {
+	ChannelID [16]byte `cbor:"ch"`
 }
 
 type ChannelResolveParams struct {

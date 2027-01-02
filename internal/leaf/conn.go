@@ -31,6 +31,7 @@ type ServerConn struct {
 	onDelta       func(protocol.DeltaFrame)
 	onEvent       func(protocol.ServerEvent)
 	onState       func(connected bool, serverPub []byte)
+	onRegLeaves   func([][]byte)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -62,6 +63,7 @@ type connOptions struct {
 	onDelta       func(protocol.DeltaFrame)
 	onEvent       func(protocol.ServerEvent)
 	onState       func(connected bool, serverPub []byte)
+	onRegLeaves   func([][]byte)
 }
 
 func newServerConn(parent context.Context, opts connOptions) *ServerConn {
@@ -80,6 +82,7 @@ func newServerConn(parent context.Context, opts connOptions) *ServerConn {
 		onDelta:       opts.onDelta,
 		onEvent:       opts.onEvent,
 		onState:       opts.onState,
+		onRegLeaves:   opts.onRegLeaves,
 		ctx:           ctx,
 		cancel:        cancel,
 		pending:       make(map[uint64]chan protocol.RPCResponse),
@@ -179,6 +182,9 @@ func (c *ServerConn) ConnectOnce(ctx context.Context, inviteToken []byte) (proto
 	}
 	if !authRes.Registered {
 		return fail(ErrUnauthorized)
+	}
+	if len(authRes.RegisteredLeaves) > 0 && c.onRegLeaves != nil {
+		c.onRegLeaves(authRes.RegisteredLeaves)
 	}
 
 	c.mu.Lock()
