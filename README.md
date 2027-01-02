@@ -224,7 +224,7 @@ make release-packages
 
 ## 🗺️ 路线图
 
-- [x] **v1.0 核心闭环**：中继台与独立电台服务器、Web / Linux / Windows / Android 客户端、双层身份与单聊 E2EE、个人广播、S3 预签名直传直下、可组合样式包、MITNC Bot 适配器与双语文档站
+- [ ] **v0.9 核心闭环（预发布打磨中）**：中继台与独立电台服务器、Web / Linux / Windows / Android 客户端、双层身份与单聊 E2EE、个人广播、S3 预签名直传直下、可组合样式包、MITNC Bot 适配器与双语文档站
 - [ ] **v1.x 生态完善**：交互式 TUI 客户端、服务端 Hooks / 本地 Webhook 扩展、自动化发行流水线
 - [ ] **Post-v1 中继台联邦**：Peer-to-Peer 中继台组网、跨服私有频道寻址与跨服信任模型
 

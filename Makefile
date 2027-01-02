@@ -1,6 +1,6 @@
 .PHONY: test web-build web-dist-package admin-web-build sync-admin-web server-build leaf-build tui-build build-all sync-mygo-web mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote mygo-build-android android-install-win mygo-doctor docs-dev docs-build release-packages
 
-WIN_ADB ?= /mnt/c/Users/MRINF/AppData/Local/Android/Sdk/platform-tools/adb.exe
+WIN_ADB ?= adb
 
 test:
 	go test -v ./...
@@ -60,7 +60,7 @@ mygo-build-android: sync-mygo-web
 	cd apps/mygo-app && go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.17 build -platform android
 
 android-install-win:
-	"$(WIN_ADB)" install -r "$(shell wslpath -w "$(CURDIR)/apps/mygo-app/dist/android/resonare-1.0.0.apk")"
+	"$(WIN_ADB)" install -r "$(shell wslpath -w "$(CURDIR)/apps/mygo-app/dist/android/resonare-0.9.0.apk")"
 
 mygo-doctor:
 	cd apps/mygo-app && go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.17 doctor
