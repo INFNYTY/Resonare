@@ -1,4 +1,4 @@
-.PHONY: test web-build admin-web-build sync-admin-web server-build leaf-build tui-build build-all sync-mygo-web mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote mygo-build-android android-install-win mygo-doctor docs-dev docs-build release-packages
+.PHONY: test web-build web-dist-package admin-web-build sync-admin-web server-build leaf-build tui-build build-all sync-mygo-web mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote mygo-build-android android-install-win mygo-doctor docs-dev docs-build release-packages
 
 WIN_ADB ?= /mnt/c/Users/MRINF/AppData/Local/Android/Sdk/platform-tools/adb.exe
 
@@ -7,6 +7,10 @@ test:
 
 web-build:
 	pnpm --dir apps/web build
+
+web-dist-package: web-build
+	mkdir -p build
+	tar -czf build/resonare-web-dist.tar.gz -C apps/web/dist .
 
 admin-web-build:
 	pnpm --dir apps/admin-web build
@@ -32,7 +36,7 @@ tui-build:
 
 build-all: server-build leaf-build tui-build
 
-release-packages: server-build leaf-build mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote
+release-packages: server-build leaf-build web-dist-package mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote
 	cd ecosystem/bot-adapter && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../build/resonare-bot-adapter ./cmd/bot-adapter
 	cd build && sha256sum resonare-* > SHA256SUMS.txt
 

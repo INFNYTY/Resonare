@@ -1,0 +1,16 @@
+.git
+.gitignore
+node_modules
+**/node_modules
+build
+dev_doc
+*.db
+*.db-shm
+*.db-wal
+*.key
+.env
+apps/mygo-app/.mygo
+apps/mygo-app/dist
+apps/mygo-app/webdist
+docs/.vitepress/dist
+docs/.vitepress/cache

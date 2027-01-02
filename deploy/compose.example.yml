@@ -4,16 +4,20 @@ services:
       context: ..
       dockerfile: deploy/server.Containerfile
     environment:
-      RESONARE_SERVER_KEY: "${RESONARE_SERVER_KEY}"
-      RESONARE_MASTER_KEY: "${RESONARE_MASTER_KEY}"
-      RESONARE_ADMIN_TOKEN: "${RESONARE_ADMIN_TOKEN}"
-    command:
-      - "-host"
-      - "${RESONARE_HOST:-chat.local}"
+      RESONARE_HOST: "${RESONARE_HOST:-chat.example.com}"
+      RESONARE_PUBLIC_URL: "${RESONARE_PUBLIC_URL:-http://127.0.0.1:8443}"
+      RESONARE_SERVER_KEY: "${RESONARE_SERVER_KEY:-}"
+      RESONARE_MASTER_KEY: "${RESONARE_MASTER_KEY:-}"
+      RESONARE_ADMIN_TOKEN: "${RESONARE_ADMIN_TOKEN:-}"
     ports:
       - "8443:8443"
     volumes:
       - server-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8443/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   resonare-leaf:
@@ -21,13 +25,17 @@ services:
       context: ..
       dockerfile: deploy/leaf.Containerfile
     environment:
-      RESONARE_LEAF_KEY: "${RESONARE_LEAF_KEY}"
+      RESONARE_LEAF_KEY: "${RESONARE_LEAF_KEY:-}"
+      RESONARE_LEAF_ALLOWED_ORIGINS: "${RESONARE_LEAF_ALLOWED_ORIGINS:-}"
+      RESONARE_LEAF_TRUST_PROXY: "${RESONARE_LEAF_TRUST_PROXY:-false}"
+      RESONARE_LEAF_MEDIA_HOSTS: "${RESONARE_LEAF_MEDIA_HOSTS:-}"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - leaf-data:/data
     depends_on:
-      - resonare-server
+      resonare-server:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
