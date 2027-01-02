@@ -14,7 +14,12 @@ const (
 	remoteSetupPath        = "/_remote/setup"
 	remoteConnectPath      = "/_remote/connect"
 	remoteConfigPath       = "/_remote/config"
-	shellSettingsPath      = "/_shell/settings"
+	shellPathPrefix               = "/_shell/"
+	shellSettingsPath             = "/_shell/settings"
+	shellWindowStatePath          = "/_shell/window/state"
+	shellWindowMinimizePath       = "/_shell/window/minimize"
+	shellWindowToggleMaximizePath = "/_shell/window/toggle-maximize"
+	shellWindowClosePath          = "/_shell/window/close"
 	leafHealthPath         = "/api/health"
 	leafRuntimeName        = "resonare-leaf"
 	probeTimeout           = 5 * time.Second

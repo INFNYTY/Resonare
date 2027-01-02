@@ -14,7 +14,13 @@ var trayIconPNG []byte
 const (
 	supportsDesktopTray      = true
 	supportsDesktopAutostart = true
+	supportsCustomTitleBar   = true
 )
+
+func applyDesktopWindowOptions(opts *mygo.WindowOptions) {
+	opts.TitleBarStyle = mygo.TitleBarHidden
+	opts.HideWindowButtons = true
+}
 
 func requestSingleInstanceLock(onSecond func()) bool {
 	if !mygo.App.RequestSingleInstanceLock() {

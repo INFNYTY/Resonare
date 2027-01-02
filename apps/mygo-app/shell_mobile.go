@@ -7,7 +7,10 @@ import "github.com/egoist/mygo"
 const (
 	supportsDesktopTray      = false
 	supportsDesktopAutostart = false
+	supportsCustomTitleBar   = false
 )
+
+func applyDesktopWindowOptions(_ *mygo.WindowOptions) {}
 
 func requestSingleInstanceLock(_ func()) bool {
 	return true

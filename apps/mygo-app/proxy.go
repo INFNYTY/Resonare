@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
+	"github.com/egoist/mygo"
 )
 
 type shellRuntimeState struct {
@@ -25,6 +26,25 @@ type shellRuntimeState struct {
 	closeToTray bool
 	openAtLogin bool
 	remoteURLFn func() string
+	win         *mygo.Window
+}
+
+func (s *shellRuntimeState) attachWindow(w *mygo.Window) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.win = w
+	s.mu.Unlock()
+}
+
+func (s *shellRuntimeState) window() *mygo.Window {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.win
 }
 
 func newShellRuntimeState(mode string, paths appStoragePaths, remoteURLFn func() string) *shellRuntimeState {
@@ -70,6 +90,7 @@ func (s *shellRuntimeState) snapshot() map[string]any {
 		"closeToTray":       s.closeToTray,
 		"supportsTray":      supportsDesktopTray,
 		"supportsAutostart": supportsDesktopAutostart,
+		"customTitleBar":    supportsCustomTitleBar,
 	}
 }
 
@@ -109,6 +130,50 @@ func registerShellSettingsRoutes(mux *http.ServeMux, state *shellRuntimeState) {
 			return
 		}
 		writeJSON(w, http.StatusOK, state.snapshot())
+	})
+	mux.HandleFunc("GET "+shellWindowStatePath, func(w http.ResponseWriter, _ *http.Request) {
+		win := state.window()
+		if win == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "window unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":             true,
+			"maximized":      win.IsMaximized(),
+			"customTitleBar": supportsCustomTitleBar,
+		})
+	})
+	mux.HandleFunc("POST "+shellWindowMinimizePath, func(w http.ResponseWriter, _ *http.Request) {
+		win := state.window()
+		if win == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "window unavailable"})
+			return
+		}
+		win.Minimize()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("POST "+shellWindowToggleMaximizePath, func(w http.ResponseWriter, _ *http.Request) {
+		win := state.window()
+		if win == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "window unavailable"})
+			return
+		}
+		next := !win.IsMaximized()
+		if next {
+			win.Maximize()
+		} else {
+			win.Unmaximize()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "maximized": next})
+	})
+	mux.HandleFunc("POST "+shellWindowClosePath, func(w http.ResponseWriter, _ *http.Request) {
+		win := state.window()
+		if win == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "window unavailable"})
+			return
+		}
+		win.Close()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 }
 
@@ -551,9 +616,61 @@ button:disabled { opacity: 0.6; cursor: wait; }
   min-height: 18px;
   word-break: break-word;
 }
+.titlebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 34px;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 12px;
+  background: transparent;
+  user-select: none;
+  --app-region: drag;
+  -webkit-app-region: drag;
+}
+.titlebar.active { display: flex; }
+.titlebar-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.titlebar-controls {
+  display: flex;
+  height: 100%;
+  --app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+.win-btn {
+  margin: 0;
+  width: 42px;
+  height: 100%;
+  padding: 0;
+  border-radius: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.win-btn:hover { background: rgba(128, 138, 160, 0.16); }
+.win-btn.close:hover { background: var(--danger); color: #fff; }
 </style>
 </head>
 <body>
+<div class="titlebar" id="titlebar">
+  <span class="titlebar-title">Resonare</span>
+  <div class="titlebar-controls">
+    <button type="button" class="win-btn" id="win-min" aria-label="Minimize">−</button>
+    <button type="button" class="win-btn" id="win-max" aria-label="Maximize">□</button>
+    <button type="button" class="win-btn close" id="win-close" aria-label="Close">×</button>
+  </div>
+</div>
 <div class="card">
   <div class="brand">
     <svg viewBox="0 0 64 64" width="32" height="32" fill="none" aria-label="Resonare">
@@ -574,10 +691,10 @@ button:disabled { opacity: 0.6; cursor: wait; }
   <p class="desc" id="desc">请输入局域网或远程电台服务器（resonare-leaf）的地址，连接后将自动保存。</p>
   <form id="form">
     <label for="url" id="label">电台服务器地址</label>
-    <input id="url" type="text" placeholder="192.168.0.16:8099" autocomplete="url" required />
+    <input id="url" type="text" placeholder="127.0.0.1:8080" autocomplete="url" required />
     <button id="btn" type="submit">测试并连接</button>
   </form>
-  <div class="hint" id="hint">支持直接填写 IP:端口（如 192.168.0.16:8099），省略协议时默认使用 http://。</div>
+  <div class="hint" id="hint">支持直接填写 IP:端口 或 域名:端口（如 station.local:8080），省略协议时默认使用 http://。</div>
   <div class="err" id="err"></div>
 </div>
 <script>
@@ -588,7 +705,7 @@ const dict = isEn ? {
   label: "Station Server Address",
   btn: "Test & Connect",
   connecting: "Connecting...",
-  hint: "Bare host:port (e.g. 192.168.0.16:8099) is supported and defaults to http://.",
+  hint: "Bare host:port (e.g. station.local:8080) is supported and defaults to http://.",
   fail: "Connection failed: "
 } : {
   title: "连接电台服务器",
@@ -596,7 +713,7 @@ const dict = isEn ? {
   label: "电台服务器地址",
   btn: "测试并连接",
   connecting: "正在连接...",
-  hint: "支持直接填写 IP:端口（如 192.168.0.16:8099），省略协议时默认使用 http://。",
+  hint: "支持直接填写 IP:端口 或 域名:端口（如 station.local:8080），省略协议时默认使用 http://。",
   fail: "连接失败："
 };
 document.documentElement.lang = isEn ? "en" : "zh-CN";
@@ -609,6 +726,19 @@ document.getElementById("hint").textContent = dict.hint;
 const input = document.getElementById("url");
 const btn = document.getElementById("btn");
 const errEl = document.getElementById("err");
+
+fetch("/_shell/window/state").then(r => r.json()).then(st => {
+  if (st && st.ok && st.customTitleBar) {
+    document.getElementById("titlebar").classList.add("active");
+    const call = (p) => fetch(p, { method: "POST" }).catch(() => {});
+    document.getElementById("win-min").addEventListener("click", () => call("/_shell/window/minimize"));
+    document.getElementById("win-max").addEventListener("click", () => call("/_shell/window/toggle-maximize"));
+    document.getElementById("win-close").addEventListener("click", () => call("/_shell/window/close"));
+    document.getElementById("titlebar").addEventListener("dblclick", (e) => {
+      if (!e.target.closest("button")) call("/_shell/window/toggle-maximize");
+    });
+  }
+}).catch(() => {});
 
 fetch("/_remote/config").then(r => r.json()).then(cfg => {
   if (cfg && cfg.remoteUrl) input.value = cfg.remoteUrl;

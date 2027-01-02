@@ -27,7 +27,7 @@ func startAppRuntime(ctx context.Context, remoteURL string, paths appStoragePath
 		EnableLANDiscovery: false,
 		WrapHandler: func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == shellSettingsPath {
+				if strings.HasPrefix(r.URL.Path, shellPathPrefix) {
 					shellMux.ServeHTTP(w, r)
 					return
 				}

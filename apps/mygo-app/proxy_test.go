@@ -22,15 +22,15 @@ func TestNormalizeRemoteBaseURL(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{in: "192.168.0.16:8099", want: "http://192.168.0.16:8099"},
-		{in: "192.168.0.16", want: "http://192.168.0.16"},
-		{in: "http://192.168.0.16:8099/", want: "http://192.168.0.16:8099"},
+		{in: "192.0.2.10:8080", want: "http://192.0.2.10:8080"},
+		{in: "192.0.2.10", want: "http://192.0.2.10"},
+		{in: "http://192.0.2.10:8080/", want: "http://192.0.2.10:8080"},
 		{in: "https://station.example.com:8443/sub", want: "https://station.example.com:8443"},
-		{in: "[::1]:8099", want: "http://[::1]:8099"},
+		{in: "[::1]:8080", want: "http://[::1]:8080"},
 		{in: "", wantErr: true},
 		{in: "   ", wantErr: true},
-		{in: "ftp://192.168.0.16:8099", wantErr: true},
-		{in: "ws://192.168.0.16:8099", wantErr: true},
+		{in: "ftp://192.0.2.10:8080", wantErr: true},
+		{in: "ws://192.0.2.10:8080", wantErr: true},
 		{in: "http://", wantErr: true},
 	}
 	for _, tc := range cases {

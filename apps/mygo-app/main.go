@@ -59,25 +59,31 @@ func main() {
 	mygo.App.WhenReady(func() {
 		baseURL, isRemote, shellState, stop, startErr := startAppRuntime(context.Background(), *remoteURL, paths, webFS)
 		if startErr != nil {
-			mainWin = mygo.NewWindow(mygo.WindowOptions{
+			errOpts := mygo.WindowOptions{
 				Title:     "Resonare",
 				URL:       errorPageDataURL(startErr),
 				Width:     640,
 				Height:    420,
 				MinWidth:  420,
 				MinHeight: 300,
-			})
+			}
+			applyDesktopWindowOptions(&errOpts)
+			mainWin = mygo.NewWindow(errOpts)
+			shellState.attachWindow(mainWin)
 			return
 		}
 		cleanup = stop
-		mainWin = mygo.NewWindow(mygo.WindowOptions{
+		opts := mygo.WindowOptions{
 			Title:     "Resonare",
 			URL:       baseURL,
 			Width:     1180,
 			Height:    760,
 			MinWidth:  420,
 			MinHeight: 540,
-		})
+		}
+		applyDesktopWindowOptions(&opts)
+		mainWin = mygo.NewWindow(opts)
+		shellState.attachWindow(mainWin)
 		tray = setupDesktopTray(mainWin, isRemote, shellState, func() {
 			if mainWin != nil {
 				_ = mainWin.Page().LoadURL(strings.TrimRight(baseURL, "/") + remoteSetupPath)
