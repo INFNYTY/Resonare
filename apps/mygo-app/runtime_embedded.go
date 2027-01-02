@@ -11,7 +11,7 @@ import (
 
 func startAppRuntime(ctx context.Context, remoteURL, dataDir string, webFS fs.FS) (string, func(), error) {
 	if remoteURL != "" {
-		return startRemoteProxyServer(remoteURL, webFS)
+		return startRemoteProxyServer(remoteURL, "", webFS)
 	}
 	inst, err := leafembed.Start(ctx, leafembed.Options{
 		DataDir:            dataDir,

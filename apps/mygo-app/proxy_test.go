@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -13,8 +15,43 @@ import (
 	"github.com/coder/websocket"
 )
 
-func TestRemoteProxyHTTPAndWS(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestNormalizeRemoteBaseURL(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{in: "192.168.0.16:8099", want: "http://192.168.0.16:8099"},
+		{in: "192.168.0.16", want: "http://192.168.0.16"},
+		{in: "http://192.168.0.16:8099/", want: "http://192.168.0.16:8099"},
+		{in: "https://station.example.com:8443/sub", want: "https://station.example.com:8443"},
+		{in: "[::1]:8099", want: "http://[::1]:8099"},
+		{in: "", wantErr: true},
+		{in: "   ", wantErr: true},
+		{in: "ftp://192.168.0.16:8099", wantErr: true},
+		{in: "ws://192.168.0.16:8099", wantErr: true},
+		{in: "http://", wantErr: true},
+	}
+	for _, tc := range cases {
+		got, err := normalizeRemoteBaseURL(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("normalizeRemoteBaseURL(%q) expected error, got %q", tc.in, got.String())
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("normalizeRemoteBaseURL(%q) unexpected error: %v", tc.in, err)
+		}
+		if got.String() != tc.want {
+			t.Fatalf("normalizeRemoteBaseURL(%q) = %q, want %q", tc.in, got.String(), tc.want)
+		}
+	}
+}
+
+func newMockLeafServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "runtime": "mock-leaf"})
@@ -35,10 +72,15 @@ func TestRemoteProxyHTTPAndWS(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
+}
+
+func TestRemoteProxyHTTPAndWS(t *testing.T) {
+	upstream := newMockLeafServer(t)
 	defer upstream.Close()
 
+	bareHostPort := strings.TrimPrefix(upstream.URL, "http://")
 	webFS := fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}
-	url, cleanup, err := startRemoteProxyServer(upstream.URL, webFS)
+	url, cleanup, err := startRemoteProxyServer(bareHostPort, "", webFS)
 	if err != nil {
 		t.Fatalf("start proxy: %v", err)
 	}
@@ -69,5 +111,87 @@ func TestRemoteProxyHTTPAndWS(t *testing.T) {
 	_, msg, err := ws.Read(ctx)
 	if err != nil || string(msg) != `{"type":"ping"}` {
 		t.Fatalf("unexpected ws echo: %q (%v)", string(msg), err)
+	}
+}
+
+func TestRemoteProxySetupFlowAndPersistence(t *testing.T) {
+	upstream := newMockLeafServer(t)
+	defer upstream.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "Resonare", "remote.json")
+	webFS := fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}
+	proxyURL, cleanup, err := startRemoteProxyServer("", cfgPath, webFS)
+	if err != nil {
+		t.Fatalf("start empty proxy: %v", err)
+	}
+
+	noRedirect := &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noRedirect.Get(proxyURL)
+	if err != nil {
+		cleanup()
+		t.Fatalf("get root before setup: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != remoteSetupPath {
+		cleanup()
+		t.Fatalf("expected redirect to %s, got %d %q", remoteSetupPath, resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	unconfiguredResp, err := http.Get(proxyURL + "api/health")
+	if err != nil {
+		cleanup()
+		t.Fatalf("get api/health before setup: %v", err)
+	}
+	_ = unconfiguredResp.Body.Close()
+	if unconfiguredResp.StatusCode != http.StatusServiceUnavailable {
+		cleanup()
+		t.Fatalf("expected 503 before setup, got %d", unconfiguredResp.StatusCode)
+	}
+
+	bareHostPort := strings.TrimPrefix(upstream.URL, "http://")
+	body, _ := json.Marshal(map[string]string{"remoteUrl": bareHostPort})
+	connResp, err := http.Post(proxyURL+strings.TrimPrefix(remoteConnectPath, "/"), "application/json", bytes.NewReader(body))
+	if err != nil {
+		cleanup()
+		t.Fatalf("post connect: %v", err)
+	}
+	var connResult map[string]any
+	_ = json.NewDecoder(connResp.Body).Decode(&connResult)
+	_ = connResp.Body.Close()
+	if connResp.StatusCode != http.StatusOK || connResult["ok"] != true || connResult["remoteUrl"] != upstream.URL {
+		cleanup()
+		t.Fatalf("unexpected connect result: %d %+v", connResp.StatusCode, connResult)
+	}
+
+	afterResp, err := http.Get(proxyURL + "api/health")
+	if err != nil {
+		cleanup()
+		t.Fatalf("get proxied health after setup: %v", err)
+	}
+	var health map[string]any
+	_ = json.NewDecoder(afterResp.Body).Decode(&health)
+	_ = afterResp.Body.Close()
+	cleanup()
+	if afterResp.StatusCode != http.StatusOK || health["runtime"] != "mock-leaf" {
+		t.Fatalf("unexpected health after setup: %d %+v", afterResp.StatusCode, health)
+	}
+
+	reloadedURL, cleanup2, err := startRemoteProxyServer("", cfgPath, webFS)
+	if err != nil {
+		t.Fatalf("restart proxy from saved config: %v", err)
+	}
+	defer cleanup2()
+
+	rootResp, err := noRedirect.Get(reloadedURL)
+	if err != nil {
+		t.Fatalf("get root after reload: %v", err)
+	}
+	_ = rootResp.Body.Close()
+	if rootResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after reload from saved config, got %d", rootResp.StatusCode)
 	}
 }

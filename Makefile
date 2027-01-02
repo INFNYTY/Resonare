@@ -47,10 +47,10 @@ mygo-build-linux-remote: sync-mygo-web
 	cd apps/mygo-app && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -I /lib64/ld-linux-x86-64.so.2" -tags remote -o ../../build/resonare-remote-linux .
 
 mygo-build-windows: sync-mygo-web
-	cd apps/mygo-app && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../../build/resonare-desktop-windows.exe .
+	cd apps/mygo-app && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H=windowsgui" -o ../../build/resonare-desktop-windows.exe .
 
 mygo-build-windows-remote: sync-mygo-web
-	cd apps/mygo-app && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags remote -o ../../build/resonare-remote-windows.exe .
+	cd apps/mygo-app && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H=windowsgui" -tags remote -o ../../build/resonare-remote-windows.exe .
 
 mygo-build-android: sync-mygo-web
 	cd apps/mygo-app && go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.17 build -platform android
