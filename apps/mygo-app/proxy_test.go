@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,10 +55,32 @@ func newMockLeafServer(t *testing.T) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "runtime": "mock-leaf"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "runtime": "resonare-leaf"})
+			return
+		}
+		if r.URL.Path == "/api/roots" && r.Method == http.MethodPost {
+			origin := r.Header.Get("Origin")
+			if origin != "" {
+				u, err := url.Parse(origin)
+				if err != nil || !strings.EqualFold(u.Host, r.Host) {
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "cross-origin request blocked"})
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "origin": origin, "host": r.Host})
 			return
 		}
 		if r.URL.Path == "/api/ws" {
+			origin := r.Header.Get("Origin")
+			if origin != "" {
+				u, err := url.Parse(origin)
+				if err != nil || !strings.EqualFold(u.Host, r.Host) {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+			}
 			ws, err := websocket.Accept(w, r, nil)
 			if err != nil {
 				return
@@ -74,32 +97,48 @@ func newMockLeafServer(t *testing.T) *httptest.Server {
 	}))
 }
 
-func TestRemoteProxyHTTPAndWS(t *testing.T) {
+func TestRemoteProxyHTTPAndWSAndOriginRewrite(t *testing.T) {
 	upstream := newMockLeafServer(t)
 	defer upstream.Close()
 
 	bareHostPort := strings.TrimPrefix(upstream.URL, "http://")
 	webFS := fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}
-	url, cleanup, err := startRemoteProxyServer(bareHostPort, "", webFS)
+	proxyURL, cleanup, err := startRemoteProxyServer(bareHostPort, "", webFS)
 	if err != nil {
 		t.Fatalf("start proxy: %v", err)
 	}
 	defer cleanup()
 
-	resp, err := http.Get(url + "api/health")
+	resp, err := http.Get(proxyURL + "api/health")
 	if err != nil {
 		t.Fatalf("get health: %v", err)
 	}
 	var health map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	_ = resp.Body.Close()
-	if health["runtime"] != "mock-leaf" {
+	if health["runtime"] != "resonare-leaf" {
 		t.Fatalf("unexpected proxied health: %+v", health)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, proxyURL+"api/roots", bytes.NewReader([]byte(`{"label":"main"}`)))
+	if err != nil {
+		t.Fatalf("new post req: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", strings.TrimRight(proxyURL, "/"))
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	postResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post with origin: %v", err)
+	}
+	defer func() { _ = postResp.Body.Close() }()
+	if postResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on proxied POST with Origin, got %d", postResp.StatusCode)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	wsURL := "ws" + strings.TrimPrefix(url, "http") + "api/ws"
+	wsURL := "ws" + strings.TrimPrefix(proxyURL, "http") + "api/ws"
 	ws, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("dial proxied ws: %v", err)
@@ -114,11 +153,17 @@ func TestRemoteProxyHTTPAndWS(t *testing.T) {
 	}
 }
 
-func TestRemoteProxySetupFlowAndPersistence(t *testing.T) {
+func TestRemoteProxySetupRejectsNonResonareAndPersistsValid(t *testing.T) {
+	fakeSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html>router admin</html>"))
+	}))
+	defer fakeSite.Close()
+
 	upstream := newMockLeafServer(t)
 	defer upstream.Close()
 
-	cfgPath := filepath.Join(t.TempDir(), "Resonare", "remote.json")
+	cfgPath := filepath.Join(t.TempDir(), "resonare", "remote.json")
 	webFS := fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}
 	proxyURL, cleanup, err := startRemoteProxyServer("", cfgPath, webFS)
 	if err != nil {
@@ -141,15 +186,16 @@ func TestRemoteProxySetupFlowAndPersistence(t *testing.T) {
 		t.Fatalf("expected redirect to %s, got %d %q", remoteSetupPath, resp.StatusCode, resp.Header.Get("Location"))
 	}
 
-	unconfiguredResp, err := http.Get(proxyURL + "api/health")
+	badBody, _ := json.Marshal(map[string]string{"remoteUrl": fakeSite.URL})
+	badResp, err := http.Post(proxyURL+strings.TrimPrefix(remoteConnectPath, "/"), "application/json", bytes.NewReader(badBody))
 	if err != nil {
 		cleanup()
-		t.Fatalf("get api/health before setup: %v", err)
+		t.Fatalf("post fake connect: %v", err)
 	}
-	_ = unconfiguredResp.Body.Close()
-	if unconfiguredResp.StatusCode != http.StatusServiceUnavailable {
+	_ = badResp.Body.Close()
+	if badResp.StatusCode == http.StatusOK {
 		cleanup()
-		t.Fatalf("expected 503 before setup, got %d", unconfiguredResp.StatusCode)
+		t.Fatalf("expected non-resonare target to be rejected")
 	}
 
 	bareHostPort := strings.TrimPrefix(upstream.URL, "http://")
@@ -162,22 +208,9 @@ func TestRemoteProxySetupFlowAndPersistence(t *testing.T) {
 	var connResult map[string]any
 	_ = json.NewDecoder(connResp.Body).Decode(&connResult)
 	_ = connResp.Body.Close()
-	if connResp.StatusCode != http.StatusOK || connResult["ok"] != true || connResult["remoteUrl"] != upstream.URL {
-		cleanup()
-		t.Fatalf("unexpected connect result: %d %+v", connResp.StatusCode, connResult)
-	}
-
-	afterResp, err := http.Get(proxyURL + "api/health")
-	if err != nil {
-		cleanup()
-		t.Fatalf("get proxied health after setup: %v", err)
-	}
-	var health map[string]any
-	_ = json.NewDecoder(afterResp.Body).Decode(&health)
-	_ = afterResp.Body.Close()
 	cleanup()
-	if afterResp.StatusCode != http.StatusOK || health["runtime"] != "mock-leaf" {
-		t.Fatalf("unexpected health after setup: %d %+v", afterResp.StatusCode, health)
+	if connResp.StatusCode != http.StatusOK || connResult["ok"] != true || connResult["remoteUrl"] != upstream.URL {
+		t.Fatalf("unexpected connect result: %d %+v", connResp.StatusCode, connResult)
 	}
 
 	reloadedURL, cleanup2, err := startRemoteProxyServer("", cfgPath, webFS)

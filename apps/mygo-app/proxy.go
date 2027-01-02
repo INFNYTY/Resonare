@@ -16,6 +16,102 @@ import (
 	"github.com/coder/websocket"
 )
 
+type shellRuntimeState struct {
+	mu          sync.RWMutex
+	mode        string
+	portable    bool
+	dataDir     string
+	appCfgPath  string
+	closeToTray bool
+	openAtLogin bool
+	remoteURLFn func() string
+}
+
+func newShellRuntimeState(mode string, paths appStoragePaths, remoteURLFn func() string) *shellRuntimeState {
+	cfg := loadAppShellConfig(paths.appConfigPath)
+	openLogin := cfg.OpenAtLogin
+	if supportsDesktopAutostart {
+		openLogin = currentOpenAtLogin() || cfg.OpenAtLogin
+	}
+	return &shellRuntimeState{
+		mode:        mode,
+		portable:    paths.portable,
+		dataDir:     paths.rootDir,
+		appCfgPath:  paths.appConfigPath,
+		closeToTray: cfg.CloseToTray,
+		openAtLogin: openLogin,
+		remoteURLFn: remoteURLFn,
+	}
+}
+
+func (s *shellRuntimeState) isCloseToTray() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.closeToTray
+}
+
+func (s *shellRuntimeState) snapshot() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	remoteStr := ""
+	if s.remoteURLFn != nil {
+		remoteStr = s.remoteURLFn()
+	}
+	return map[string]any{
+		"shell":             true,
+		"mode":              s.mode,
+		"portable":          s.portable,
+		"dataDir":           s.dataDir,
+		"remoteUrl":         remoteStr,
+		"openAtLogin":       s.openAtLogin,
+		"closeToTray":       s.closeToTray,
+		"supportsTray":      supportsDesktopTray,
+		"supportsAutostart": supportsDesktopAutostart,
+	}
+}
+
+func (s *shellRuntimeState) applyUpdate(openAtLogin *bool, closeToTray *bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if openAtLogin != nil && supportsDesktopAutostart {
+		if err := applyOpenAtLogin(*openAtLogin); err != nil {
+			return err
+		}
+		s.openAtLogin = *openAtLogin
+	}
+	if closeToTray != nil {
+		s.closeToTray = *closeToTray
+	}
+	return saveAppShellConfig(s.appCfgPath, appShellConfig{
+		OpenAtLogin: s.openAtLogin,
+		CloseToTray: s.closeToTray,
+	})
+}
+
+func registerShellSettingsRoutes(mux *http.ServeMux, state *shellRuntimeState) {
+	mux.HandleFunc("GET "+shellSettingsPath, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, state.snapshot())
+	})
+	mux.HandleFunc("PUT "+shellSettingsPath, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			OpenAtLogin *bool `json:"openAtLogin"`
+			CloseToTray *bool `json:"closeToTray"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid request body"})
+			return
+		}
+		if err := state.applyUpdate(req.OpenAtLogin, req.CloseToTray); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, state.snapshot())
+	})
+}
+
 type remoteProxyState struct {
 	mu         sync.RWMutex
 	target     *url.URL
@@ -37,12 +133,45 @@ func (s *remoteProxyState) current() (*url.URL, *httputil.ReverseProxy) {
 	return s.target, s.proxy
 }
 
+func (s *remoteProxyState) currentURLString() string {
+	t, _ := s.current()
+	if t == nil {
+		return ""
+	}
+	return t.String()
+}
+
+func rewriteRefererForTarget(rawRef string, target *url.URL) string {
+	u, err := url.Parse(strings.TrimSpace(rawRef))
+	if err != nil {
+		return target.String() + "/"
+	}
+	u.Scheme = target.Scheme
+	u.Host = target.Host
+	return u.String()
+}
+
 func buildReverseProxy(target *url.URL) *httputil.ReverseProxy {
 	rp := httputil.NewSingleHostReverseProxy(target)
 	origDirector := rp.Director
 	rp.Director = func(req *http.Request) {
 		origDirector(req)
 		req.Host = target.Host
+		if req.Header.Get("Origin") != "" {
+			req.Header.Set("Origin", target.String())
+		}
+		if ref := req.Header.Get("Referer"); ref != "" {
+			req.Header.Set("Referer", rewriteRefererForTarget(ref, target))
+		}
+		if req.Header.Get("Sec-Fetch-Site") != "" {
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+	}
+	rp.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"ok":    false,
+			"error": "station unreachable: " + err.Error(),
+		})
 	}
 	return rp
 }
@@ -79,7 +208,12 @@ func probeStationHealth(ctx context.Context, target *url.URL) error {
 	if err != nil {
 		return err
 	}
-	hc := &http.Client{Timeout: probeTimeout}
+	hc := &http.Client{
+		Timeout: probeTimeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return err
@@ -87,6 +221,16 @@ func probeStationHealth(ctx context.Context, target *url.URL) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("unexpected health status: %d", resp.StatusCode)
+	}
+	var payload struct {
+		OK      bool   `json:"ok"`
+		Runtime string `json:"runtime"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 4096)).Decode(&payload); err != nil {
+		return errors.New("target is not a Resonare station server (invalid health JSON)")
+	}
+	if !payload.OK || payload.Runtime != leafRuntimeName {
+		return errors.New("target is not a Resonare station server")
 	}
 	return nil
 }
@@ -97,7 +241,16 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func startRemoteProxyServer(initialRemoteURL, configPath string, webFS fs.FS) (string, func(), error) {
+func listenPreferredOrRandom(addr string) (net.Listener, error) {
+	if addr != "" {
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			return ln, nil
+		}
+	}
+	return net.Listen("tcp", "127.0.0.1:0")
+}
+
+func startRemoteProxyServer(initialRemoteURL, configPath string, webFS fs.FS, shellState ...*shellRuntimeState) (string, func(), error) {
 	state := &remoteProxyState{configPath: configPath}
 	if strings.TrimSpace(initialRemoteURL) != "" {
 		u, err := normalizeRemoteBaseURL(initialRemoteURL)
@@ -113,9 +266,18 @@ func startRemoteProxyServer(initialRemoteURL, configPath string, webFS fs.FS) (s
 		}
 	}
 
+	var activeShell *shellRuntimeState
+	if len(shellState) > 0 && shellState[0] != nil {
+		activeShell = shellState[0]
+		activeShell.remoteURLFn = state.currentURLString
+	}
+
 	fileServer := http.FileServer(http.FS(webFS))
 
 	mux := http.NewServeMux()
+	if activeShell != nil {
+		registerShellSettingsRoutes(mux, activeShell)
+	}
 	mux.HandleFunc("GET "+remoteSetupPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -181,15 +343,27 @@ func startRemoteProxyServer(initialRemoteURL, configPath string, webFS fs.FS) (s
 			http.Redirect(w, r, remoteSetupPath, http.StatusFound)
 			return
 		}
-		if r.URL.Path != "/" {
-			if _, err := fs.Stat(webFS, strings.TrimPrefix(r.URL.Path, "/")); err != nil {
-				r.URL.Path = "/"
+		rel := strings.TrimPrefix(r.URL.Path, "/")
+		if rel == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		info, err := fs.Stat(webFS, rel)
+		if err != nil || info.IsDir() {
+			if strings.HasPrefix(rel, "assets/") {
+				w.WriteHeader(http.StatusNotFound)
+				return
 			}
+			r.URL.Path = "/"
+			w.Header().Set("Cache-Control", "no-cache")
+		} else if strings.HasSuffix(rel, ".html") {
+			w.Header().Set("Cache-Control", "no-cache")
 		}
 		fileServer.ServeHTTP(w, r)
 	})
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenPreferredOrRandom(remotePreferredAddr)
 	if err != nil {
 		return "", nil, err
 	}
@@ -220,15 +394,19 @@ func proxyWebSocket(w http.ResponseWriter, r *http.Request, target *url.URL) {
 		RawQuery: r.URL.RawQuery,
 	}
 	ctx := r.Context()
-	var dialOpts *websocket.DialOptions
+	hdr := http.Header{}
+	hdr.Set("Origin", target.String())
 	if auth := r.Header.Get("Authorization"); auth != "" {
-		hdr := http.Header{}
 		hdr.Set("Authorization", auth)
-		dialOpts = &websocket.DialOptions{HTTPHeader: hdr}
 	}
-	upstream, _, err := websocket.Dial(ctx, upstreamURL.String(), dialOpts)
+	dialOpts := &websocket.DialOptions{HTTPHeader: hdr}
+	upstream, resp, err := websocket.Dial(ctx, upstreamURL.String(), dialOpts)
 	if err != nil {
-		w.WriteHeader(http.StatusBadGateway)
+		status := http.StatusBadGateway
+		if resp != nil && resp.StatusCode >= 400 {
+			status = resp.StatusCode
+		}
+		w.WriteHeader(status)
 		return
 	}
 	upstream.SetReadLimit(wsMaxReadBytes)
@@ -291,8 +469,11 @@ const remoteSetupPageHTML = `<!doctype html>
 body {
   margin: 0;
   min-height: 100vh;
-  display: grid;
-  place-items: center;
+  min-height: 100dvh;
+  display: flex;
+  align-items: safe center;
+  justify-content: center;
+  overflow-y: auto;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -301,6 +482,7 @@ body {
 .card {
   width: 100%;
   max-width: 420px;
+  margin: auto 0;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 18px;

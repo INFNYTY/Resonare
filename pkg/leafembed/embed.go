@@ -18,6 +18,8 @@ import (
 	"github.com/INFNYTY/resonare/pkg/crypto"
 )
 
+const DefaultEmbeddedListenAddr = "127.0.0.1:41921"
+
 type Options struct {
 	DataDir            string
 	WebFS              fs.FS
@@ -25,12 +27,14 @@ type Options struct {
 	Passphrase         string
 	EnableLANDiscovery bool
 	LANDiscoveryPort   int
+	WrapHandler        func(http.Handler) http.Handler
 }
 
 type Instance struct {
 	svc     *leaf.Service
 	httpSrv *http.Server
 	url     string
+	dataDir string
 }
 
 func loadOrCreateMasterKey(dataDir string) ([]byte, error) {
@@ -72,6 +76,10 @@ func wrapWithWebFS(webFS fs.FS, apiHandler http.Handler) http.Handler {
 			rel = "index.html"
 		}
 		if info, err := fs.Stat(webFS, rel); err != nil || info.IsDir() {
+			if strings.HasPrefix(rel, "assets/") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			rel = "index.html"
 		}
 		data, err := fs.ReadFile(webFS, rel)
@@ -105,16 +113,22 @@ func wrapWithWebFS(webFS fs.FS, apiHandler http.Handler) http.Handler {
 	})
 }
 
+func listenPreferredOrRandom(addr string) (net.Listener, error) {
+	if addr != "" {
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			return ln, nil
+		}
+	}
+	return net.Listen("tcp", "127.0.0.1:0")
+}
+
 func Start(ctx context.Context, opts Options) (*Instance, error) {
 	if opts.DataDir == "" {
 		home, err := os.UserConfigDir()
-		if err != nil {
+		if err != nil || strings.TrimSpace(home) == "" {
 			home = "."
 		}
 		opts.DataDir = filepath.Join(home, "resonare", "leaf")
-	}
-	if opts.ListenAddr == "" {
-		opts.ListenAddr = "127.0.0.1:0"
 	}
 
 	var masterKey []byte
@@ -137,7 +151,11 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		return nil, err
 	}
 
-	ln, err := net.Listen("tcp", opts.ListenAddr)
+	preferredAddr := opts.ListenAddr
+	if preferredAddr == "" {
+		preferredAddr = DefaultEmbeddedListenAddr
+	}
+	ln, err := listenPreferredOrRandom(preferredAddr)
 	if err != nil {
 		svc.Close()
 		return nil, err
@@ -150,9 +168,15 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		}
 	}
 
+	handler := wrapWithWebFS(opts.WebFS, svc.Handler())
+	if opts.WrapHandler != nil {
+		handler = opts.WrapHandler(handler)
+	}
+
 	srv := &http.Server{
-		Handler:           wrapWithWebFS(opts.WebFS, svc.Handler()),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	go func() {
 		_ = srv.Serve(ln)
@@ -162,11 +186,16 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		svc:     svc,
 		httpSrv: srv,
 		url:     "http://" + ln.Addr().String() + "/",
+		dataDir: opts.DataDir,
 	}, nil
 }
 
 func (i *Instance) URL() string {
 	return i.url
+}
+
+func (i *Instance) DataDir() string {
+	return i.dataDir
 }
 
 func (i *Instance) Close() {
