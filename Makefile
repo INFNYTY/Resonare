@@ -22,18 +22,18 @@ sync-admin-web: admin-web-build
 	cp -r apps/admin-web/dist/* cmd/resonare-server/admindist/
 
 server-build: sync-admin-web
-	go build -o build/resonare-server ./cmd/resonare-server
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/resonare-server ./cmd/resonare-server
 
 leaf-build: web-build
-	go build -o build/resonare-leaf ./cmd/resonare-leaf
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/resonare-leaf ./cmd/resonare-leaf
 
 tui-build:
-	go build -o build/resonare-tui ./cmd/resonare-tui
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/resonare-tui ./cmd/resonare-tui
 
 build-all: server-build leaf-build tui-build
 
 release-packages: server-build leaf-build mygo-build-linux mygo-build-linux-remote mygo-build-windows mygo-build-windows-remote
-	cd ecosystem/bot-adapter && go build -o ../../build/resonare-bot-adapter ./cmd/bot-adapter
+	cd ecosystem/bot-adapter && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../build/resonare-bot-adapter ./cmd/bot-adapter
 	cd build && sha256sum resonare-* > SHA256SUMS.txt
 
 sync-mygo-web: web-build
@@ -41,10 +41,10 @@ sync-mygo-web: web-build
 	cp -r apps/web/dist/* apps/mygo-app/webdist/
 
 mygo-build-linux: sync-mygo-web
-	cd apps/mygo-app && CGO_ENABLED=0 go build -o ../../build/resonare-desktop-linux .
+	cd apps/mygo-app && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -I /lib64/ld-linux-x86-64.so.2" -o ../../build/resonare-desktop-linux .
 
 mygo-build-linux-remote: sync-mygo-web
-	cd apps/mygo-app && CGO_ENABLED=0 go build -tags remote -o ../../build/resonare-remote-linux .
+	cd apps/mygo-app && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -I /lib64/ld-linux-x86-64.so.2" -tags remote -o ../../build/resonare-remote-linux .
 
 mygo-build-windows: sync-mygo-web
 	cd apps/mygo-app && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../../build/resonare-desktop-windows.exe .
