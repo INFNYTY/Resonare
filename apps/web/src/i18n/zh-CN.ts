@@ -226,8 +226,8 @@ export const zhCN = {
   "channelModal.createdToken": "私密频道已创建，接入密匙：",
   "channelModal.createdFreq": "频点标识：",
   "channelModal.createdLink": "完整邀请口令（直接粘贴即可调频加入）：",
-  "channelModal.copyLink": "复制邀请口令",
-  "channelModal.copyToken": "复制密匙",
+  "channelModal.copyLink": "复制邀请链接",
+  "channelModal.copyToken": "复制口令",
 
   "serverModal.title": "连入中继台",
   "serverModal.selectRoot": "绑定执照",
@@ -311,7 +311,7 @@ export const zhCN = {
   "lan.noPeers": "暂无已配对的局域网设备",
 
   "nav.moments": "广播",
-  "chat.personaUnjoined": "发言自动调入",
+  "chat.personaUnjoined": "未加入",
   "chat.uploading": "上传中…",
   "chat.imageAlt": "图片附件",
   "moments.title": "广播",

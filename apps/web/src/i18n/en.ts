@@ -229,7 +229,7 @@ export const en: Record<MessageKey, string> = {
   "channelModal.createdFreq": "Frequency slug:",
   "channelModal.createdLink": "Full invite link (paste to tune in directly):",
   "channelModal.copyLink": "Copy Invite Link",
-  "channelModal.copyToken": "Copy Code",
+  "channelModal.copyToken": "Copy Token",
 
   "serverModal.title": "Connect Relay",
   "serverModal.selectRoot": "Bind License",
@@ -313,7 +313,7 @@ export const en: Record<MessageKey, string> = {
   "lan.noPeers": "No paired LAN peers yet",
 
   "nav.moments": "Broadcast",
-  "chat.personaUnjoined": "Auto-tune in",
+  "chat.personaUnjoined": "Not joined",
   "chat.uploading": "Uploading…",
   "chat.imageAlt": "Image attachment",
   "moments.title": "Broadcast",
