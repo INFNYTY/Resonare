@@ -96,6 +96,15 @@ export function OnboardingView({ snap, t }: OnboardingProps) {
               <IconGlobe size={14} />
               <span>{t("wb.locale.switch")}</span>
             </button>
+            {(!snap.shellSettings?.shell || snap.shellSettings.mode === "remote") && (
+              <button
+                type="button"
+                className="rsr-btn app-btn-sm"
+                onClick={() => chatStore.setShowStationConnect(true)}
+              >
+                {t("stationConnect.switchBtn")}
+              </button>
+            )}
             <button
               type="button"
               className="rsr-btn app-btn-sm"

@@ -210,10 +210,37 @@ export interface PendingAttachment {
 
 export type AppTab = "chats" | "moments" | "contacts" | "me";
 
+export interface ShellSettings {
+  shell: boolean;
+  mode: "embedded" | "remote";
+  portable: boolean;
+  dataDir: string;
+  remoteUrl: string;
+  openAtLogin: boolean;
+  closeToTray: boolean;
+  supportsTray: boolean;
+  supportsAutostart: boolean;
+}
+
+export interface StationRuntimeConfig {
+  dataDir: string;
+  embedded: boolean;
+  allowedOrigins: string[];
+  trustProxy: boolean;
+  allowedMediaHosts: string[];
+  lanDiscovery: boolean;
+}
+
 export interface ChatSnapshot {
   initialized: boolean;
   loading: boolean;
   wsOpen: boolean;
+  stationBaseUrl: string;
+  stationOffline: boolean;
+  stationError: string | null;
+  showStationConnect: boolean;
+  shellSettings: ShellSettings | null;
+  stationConfig: StationRuntimeConfig | null;
   authEnabled: boolean;
   authenticated: boolean;
   authToken: string;
@@ -347,6 +374,72 @@ function mergeStylePacks(
 const LEAF_TOKEN_KEY = "resonare_leaf_token";
 const LEAF_THEME_KEY = "resonare_theme";
 const LEAF_LOCALE_KEY = "resonare_locale";
+const STATION_URL_KEY = "resonare_station_url";
+
+function getStoredStationURL(): string {
+  try {
+    return localStorage.getItem(STATION_URL_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function setStoredStationURL(value: string) {
+  try {
+    if (value) {
+      localStorage.setItem(STATION_URL_KEY, value);
+    } else {
+      localStorage.removeItem(STATION_URL_KEY);
+    }
+  } catch {
+    void 0;
+  }
+}
+
+export function normalizeStationInput(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  const candidate = trimmed.includes("://") ? trimmed : `http://${trimmed}`;
+  const parsed = new URL(candidate);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Unsupported scheme: use http:// or https://");
+  }
+  if (!parsed.host) {
+    throw new Error("Invalid station server address");
+  }
+  return `${parsed.protocol}//${parsed.host}`;
+}
+
+function resolveStationAPIURL(path: string, baseURL: string): string {
+  if (!baseURL || path.startsWith("http://") || path.startsWith("https://")) {
+    return path;
+  }
+  return `${baseURL}${path.startsWith("/") ? "" : "/"}${path}`;
+}
+
+function resolveStationWSURL(baseURL: string, token: string): string {
+  const q = token ? `?token=${encodeURIComponent(token)}` : "";
+  if (baseURL) {
+    const u = new URL(baseURL);
+    const proto = u.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${u.host}/api/ws${q}`;
+  }
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}/api/ws${q}`;
+}
+
+async function probeStationHealth(baseURL: string): Promise<void> {
+  const res = await fetch(resolveStationAPIURL("/api/health", baseURL), {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { ok?: boolean; runtime?: string };
+  if (!data.ok || data.runtime !== "resonare-leaf") {
+    throw new Error("Target is not a Resonare Station Server");
+  }
+}
 
 function getStoredLeafToken(): string {
   try {
@@ -373,10 +466,12 @@ function getStoredLocale(): Locale {
 }
 
 let onUnauthorizedHandler: (() => void) | null = null;
+let activeStationBaseURL = getStoredStationURL();
 
 async function apiJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const token = getStoredLeafToken();
-  const res = await fetch(url, {
+  const fullURL = resolveStationAPIURL(url, activeStationBaseURL);
+  const res = await fetch(fullURL, {
     ...init,
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -393,7 +488,12 @@ async function apiJSON<T>(url: string, init?: RequestInit): Promise<T> {
       data = null;
     }
   }
-  if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/status") {
+  if (
+    res.status === 401 &&
+    url !== "/api/auth/login" &&
+    url !== "/api/auth/status" &&
+    url !== "/api/auth/password"
+  ) {
     onUnauthorizedHandler?.();
   }
   if (!res.ok) {
@@ -456,6 +556,8 @@ class ChatStore {
   private reconnectTimer: number | null = null;
   private stateSyncTimer: number | null = null;
   private reconnectDelay = 800;
+  private hasConnectedWS = false;
+  private wsFailures = 0;
   private noticeTimers = new Map<number, number>();
   private nextNoticeId = 1;
   private refreshEpoch = 0;
@@ -478,6 +580,12 @@ class ChatStore {
       initialized: false,
       loading: false,
       wsOpen: false,
+      stationBaseUrl: activeStationBaseURL,
+      stationOffline: false,
+      stationError: null,
+      showStationConnect: false,
+      shellSettings: null,
+      stationConfig: null,
       authEnabled: false,
       authenticated: true,
       authToken: getStoredLeafToken(),
@@ -693,20 +801,134 @@ class ChatStore {
   setAllowPlaintextDM = (allow: boolean) => this.emit({ allowPlaintextDM: allow });
   dismissBannedNotice = () => this.emit({ bannedNotice: false });
 
+  setShowStationConnect = (open: boolean) => this.emit({ showStationConnect: open });
+
+  private async fetchShellSettings(): Promise<ShellSettings | null> {
+    try {
+      const res = await fetch("/_shell/settings", { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = (await res.json()) as ShellSettings;
+      if (data && data.shell) return data;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  connectStation = async (rawUrl: string) => {
+    const shell = this.state.shellSettings;
+    if (shell?.shell && shell.mode === "remote") {
+      const res = await fetch("/_remote/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ remoteUrl: rawUrl.trim() }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; remoteUrl?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      activeStationBaseURL = "";
+      setStoredStationURL("");
+      if (this.ws) {
+        this.ws.close();
+        this.ws = null;
+      }
+      this.hasConnectedWS = false;
+      this.wsFailures = 0;
+      this.emit({
+        stationBaseUrl: "",
+        stationOffline: false,
+        stationError: null,
+        showStationConnect: false,
+      });
+      await this.bootstrap();
+      return;
+    }
+
+    const normalized = normalizeStationInput(rawUrl);
+    await probeStationHealth(normalized);
+    activeStationBaseURL = normalized;
+    setStoredStationURL(normalized);
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.hasConnectedWS = false;
+    this.wsFailures = 0;
+    this.emit({
+      stationBaseUrl: normalized,
+      stationOffline: false,
+      stationError: null,
+      showStationConnect: false,
+    });
+    await this.bootstrap();
+  };
+
+  updateShellSettings = async (patch: { openAtLogin?: boolean; closeToTray?: boolean }) => {
+    const res = await fetch("/_shell/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const data = (await res.json().catch(() => ({}))) as ShellSettings & { error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    this.emit({ shellSettings: data });
+    return data;
+  };
+
+  refreshStationConfig = async () => {
+    try {
+      const cfg = await apiJSON<StationRuntimeConfig>("/api/station/config");
+      this.emit({ stationConfig: cfg });
+    } catch {
+      this.emit({ stationConfig: null });
+    }
+  };
+
+  updateStationConfig = async (patch: {
+    allowedOrigins: string[];
+    trustProxy: boolean;
+    allowedMediaHosts: string[];
+  }) => {
+    const cfg = await apiJSON<StationRuntimeConfig>("/api/station/config", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
+    this.emit({ stationConfig: cfg });
+    return cfg;
+  };
+
   bootstrap = async () => {
     this.emit({ loading: true });
     try {
+      const shell = await this.fetchShellSettings();
+      if (shell?.shell && shell.mode === "remote") {
+        activeStationBaseURL = "";
+        setStoredStationURL("");
+      }
+      this.emit({ shellSettings: shell, stationBaseUrl: activeStationBaseURL });
+
+      try {
+        await probeStationHealth(activeStationBaseURL);
+      } catch (healthErr) {
+        const msg = healthErr instanceof Error ? healthErr.message : String(healthErr);
+        this.emit({
+          stationOffline: true,
+          stationError: msg,
+          wsOpen: false,
+        });
+        return;
+      }
+
+      this.emit({ stationOffline: false, stationError: null });
       const auth = await apiJSON<{
         enabled: boolean;
         authenticated: boolean;
         embedded?: boolean;
         user?: LocalUserView | null;
-      }>("/api/auth/status").catch(() => ({
-        enabled: false,
-        authenticated: true,
-        embedded: false,
-        user: null,
-      }));
+      }>("/api/auth/status");
       this.emit({
         authEnabled: auth.enabled,
         authenticated: auth.authenticated,
@@ -717,6 +939,7 @@ class ChatStore {
         return;
       }
       await this.refreshAll();
+      await this.refreshStationConfig();
       if (auth.enabled && auth.user?.role === "admin") {
         await this.refreshLocalUsers();
       }
@@ -724,7 +947,7 @@ class ChatStore {
       this.showError(err);
     } finally {
       this.emit({ initialized: true, loading: false });
-      if (this.state.authenticated) {
+      if (this.state.authenticated && !this.state.stationOffline) {
         this.connectWS();
       }
     }
@@ -1036,20 +1259,24 @@ class ChatStore {
   };
 
   connectWS = () => {
-    if (!this.state.authenticated) return;
+    if (!this.state.authenticated || this.state.stationOffline) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const tok = getStoredLeafToken();
-    const q = tok ? `?token=${encodeURIComponent(tok)}` : "";
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws${q}`);
+    const ws = new WebSocket(resolveStationWSURL(activeStationBaseURL, tok));
     this.ws = ws;
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      const isReconnect = this.hasConnectedWS;
+      this.hasConnectedWS = true;
+      this.wsFailures = 0;
       this.reconnectDelay = 800;
       this.emit({ wsOpen: true });
+      if (isReconnect) {
+        void this.refreshAll();
+      }
     };
 
     ws.onmessage = (event) => {
@@ -1064,7 +1291,22 @@ class ChatStore {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.wsFailures += 1;
       this.emit({ wsOpen: false });
+      if (this.wsFailures >= 2 && this.state.authEnabled) {
+        void apiJSON<{ enabled: boolean; authenticated: boolean }>("/api/auth/status")
+          .then((auth) => {
+            if (auth.enabled && !auth.authenticated) {
+              void this.logout();
+            } else {
+              this.scheduleReconnect();
+            }
+          })
+          .catch(() => {
+            this.scheduleReconnect();
+          });
+        return;
+      }
       this.scheduleReconnect();
     };
 
@@ -1318,7 +1560,7 @@ class ChatStore {
       viewerLeaf,
     });
     if (tok) params.set("token", tok);
-    return `/api/media/download?${params.toString()}`;
+    return resolveStationAPIURL(`/api/media/download?${params.toString()}`, activeStationBaseURL);
   };
 
   stickerBlobURL = (sticker: StickerView, msg?: MessageView, viewerLeaf?: string) => {
@@ -1331,7 +1573,7 @@ class ChatStore {
     if (sticker.objectId) params.set("objectId", sticker.objectId);
     if (viewerLeaf) params.set("viewerLeaf", viewerLeaf);
     if (tok) params.set("token", tok);
-    return `/api/stickers/blob?${params.toString()}`;
+    return resolveStationAPIURL(`/api/stickers/blob?${params.toString()}`, activeStationBaseURL);
   };
 
   importSticker = async (file: File) => {
@@ -2027,7 +2269,7 @@ class ChatStore {
 
   exportBackup = async (passphrase: string, rootPub: string) => {
     const tok = getStoredLeafToken();
-    const res = await fetch("/api/export/backup", {
+    const res = await fetch(resolveStationAPIURL("/api/export/backup", activeStationBaseURL), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -2056,7 +2298,10 @@ class ChatStore {
   exportChannelArchive = async (serverId: string, channelId: string, format: "json" | "md") => {
     const tok = getStoredLeafToken();
     const res = await fetch(
-      `/api/export/archive?serverId=${encodeURIComponent(serverId)}&channelId=${encodeURIComponent(channelId)}&format=${format}`,
+      resolveStationAPIURL(
+        `/api/export/archive?serverId=${encodeURIComponent(serverId)}&channelId=${encodeURIComponent(channelId)}&format=${format}`,
+        activeStationBaseURL,
+      ),
       { headers: tok ? { Authorization: `Bearer ${tok}` } : undefined },
     );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

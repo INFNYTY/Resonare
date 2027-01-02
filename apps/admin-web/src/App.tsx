@@ -17,9 +17,39 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function copyText(value: string, t: AdminTranslator) {
-  void navigator.clipboard?.writeText(value);
-  adminStore.showToast(t("overview.copied"));
+function defaultInviteWSURL(): string {
+  if (typeof window === "undefined") return "";
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}/ws`;
+}
+
+async function copyText(value: string, t: AdminTranslator) {
+  let ok = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+  }
+  if (!ok) {
+    try {
+      const el = document.createElement("textarea");
+      el.value = value;
+      el.setAttribute("readonly", "");
+      el.style.position = "fixed";
+      el.style.top = "-9999px";
+      el.style.opacity = "0";
+      document.body.appendChild(el);
+      el.select();
+      ok = document.execCommand("copy");
+      document.body.removeChild(el);
+    } catch {
+      ok = false;
+    }
+  }
+  adminStore.showToast(ok ? t("overview.copied") : t("overview.copyFailed"));
 }
 
 export function App() {
@@ -215,7 +245,7 @@ function OverviewTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
 function InvitesTab({ snap, t }: { snap: AdminSnapshot; t: AdminTranslator }) {
   const [maxUses, setMaxUses] = useState("1");
   const [ttlHours, setTtlHours] = useState("24");
-  const [addrHint, setAddrHint] = useState("");
+  const [addrHint, setAddrHint] = useState(defaultInviteWSURL);
   const [busy, setBusy] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const nowMs = snap.status?.serverTimeMs || Date.now();

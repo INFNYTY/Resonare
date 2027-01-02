@@ -41,10 +41,11 @@ export const zhCN = {
   "overview.sweepBtn": "立即执行过期清扫",
   "overview.sweepDone": "清扫完成：消息 {deltas} 条 / 媒体 {media} 个",
   "overview.copied": "已复制",
+  "overview.copyFailed": "复制失败，请手动选中复制",
 
   "invites.maxUses": "最大使用次数",
   "invites.ttlHours": "有效小时数",
-  "invites.addrHint": "嵌入连接地址（可选）",
+  "invites.addrHint": "嵌入连接地址（留空自动推导 ws/wss 地址）",
   "invites.createBtn": "生成邀请码",
   "invites.createdTitle": "新生成的邀请码（仅展示一次）",
   "invites.copy": "复制",

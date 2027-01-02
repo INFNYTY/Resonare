@@ -3,6 +3,7 @@ import { CustomSelect } from "../components/CustomSelect";
 import { IconChat, IconClose, IconDownload, IconPlus, IconUser } from "../components/Icons";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
+import { copyTextSafe } from "../utils/clipboard";
 
 interface ContactsPaneProps {
   snap: ChatSnapshot;
@@ -50,8 +51,8 @@ export function ContactsPane({ snap, t }: ContactsPaneProps) {
     try {
       const card = await chatStore.exportContactCard(snap.activeServerId, snap.activeLeafPub, "");
       setMyCard(card);
-      await navigator.clipboard?.writeText(card).catch(() => undefined);
-      chatStore.showToast(t("common.copied"));
+      const ok = await copyTextSafe(card);
+      chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed"));
     } catch (err) {
       chatStore.showError(err);
     }
@@ -121,8 +122,9 @@ export function ContactsPane({ snap, t }: ContactsPaneProps) {
                   type="button"
                   className="rsr-btn app-btn-sm"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(myCard);
-                    chatStore.showToast(t("common.copied"));
+                    void copyTextSafe(myCard).then((ok) =>
+                      chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                    );
                   }}
                 >
                   {t("common.copy")}

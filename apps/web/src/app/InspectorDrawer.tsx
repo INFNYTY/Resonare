@@ -3,6 +3,7 @@ import { IconChevronRight, IconClose } from "../components/Icons";
 import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
 import { chatStore, type ChannelView, type ChatSnapshot, type MemberView, type ServerView } from "../store/chatStore";
+import { copyTextSafe } from "../utils/clipboard";
 
 interface InspectorProps {
   snap: ChatSnapshot;
@@ -179,8 +180,9 @@ export function InspectorDrawer({ snap, server, channel, members, t, onSelectMem
                   type="button"
                   className="app-id-copy-box"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(`#${viewChannel.slug}@${viewChannel.hostServer}`);
-                    chatStore.showToast(t("common.copied"));
+                    void copyTextSafe(`#${viewChannel.slug}@${viewChannel.hostServer}`).then((ok) =>
+                      chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                    );
                   }}
                 >
                   <span className="rsr-mono">#{viewChannel.slug}@{viewChannel.hostServer}</span>

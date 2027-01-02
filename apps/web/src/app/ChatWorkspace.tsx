@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { copyTextSafe } from "../utils/clipboard";
 import { CustomSelect } from "../components/CustomSelect";
 import {
   IconBack,
@@ -786,8 +787,9 @@ export function ChatWorkspace({ snap, t }: ChatWorkspaceProps) {
                                       }
                                       onStartDM={(leafPub) => void chatStore.requestDM(msg.serverId, leafPub).catch(chatStore.showError)}
                                       onCopy={(val) => {
-                                        void navigator.clipboard?.writeText(val);
-                                        chatStore.showToast(t("common.copied"));
+                                        void copyTextSafe(val).then((ok) =>
+                                          chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                                        );
                                       }}
                                       onSendCommand={(val) =>
                                         void chatStore

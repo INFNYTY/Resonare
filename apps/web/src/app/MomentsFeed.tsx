@@ -5,6 +5,7 @@ import { Lightbox } from "../components/Lightbox";
 import { MarkdownText } from "../components/MarkdownText";
 import { useLastValue, usePresence } from "../hooks/usePresence";
 import type { Translator } from "../i18n";
+import { copyTextSafe } from "../utils/clipboard";
 import {
   channelKey,
   chatStore,
@@ -265,8 +266,9 @@ export function MomentsFeed({ snap, singleChannel, t }: MomentsFeedProps) {
                 className="rsr-btn app-btn-sm"
                 onClick={() => {
                   const freq = `#${selectedSubscribed.slug}@${selectedSubscribed.hostServer}`;
-                  void navigator.clipboard?.writeText(freq);
-                  chatStore.showToast(t("common.copied"));
+                  void copyTextSafe(freq).then((ok) =>
+                    chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                  );
                 }}
               >
                 {t("moments.copyFreq")}

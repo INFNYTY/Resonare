@@ -43,10 +43,11 @@ export const en: Record<AdminMessageKey, string> = {
   "overview.sweepBtn": "Run Expiry Sweep Now",
   "overview.sweepDone": "Sweep complete: {deltas} deltas / {media} media removed",
   "overview.copied": "Copied",
+  "overview.copyFailed": "Copy failed, please copy manually",
 
   "invites.maxUses": "Max uses",
   "invites.ttlHours": "TTL (hours)",
-  "invites.addrHint": "WS address hint (optional)",
+  "invites.addrHint": "WS address hint (auto-derived if empty)",
   "invites.createBtn": "Create Invite",
   "invites.createdTitle": "New invite code (shown once)",
   "invites.copy": "Copy",

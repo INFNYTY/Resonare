@@ -65,10 +65,19 @@ function ChatHost() {
     );
   }
 
+  if (snap.stationOffline || snap.showStationConnect) {
+    return (
+      <>
+        <StationConnectView snap={snap} t={t} />
+        {noticeEl}
+      </>
+    );
+  }
+
   if (snap.authEnabled && !snap.authenticated) {
     return (
       <>
-        <LeafLoginView t={t} />
+        <LeafLoginView snap={snap} t={t} />
         {noticeEl}
       </>
     );
@@ -92,10 +101,120 @@ function ChatHost() {
   );
 }
 
-function LeafLoginView({ t }: { t: ReturnType<typeof createTranslator> }) {
+function StationConnectView({
+  snap,
+  t,
+}: {
+  snap: ReturnType<typeof chatStore.getSnapshot>;
+  t: ReturnType<typeof createTranslator>;
+}) {
+  const initialAddr =
+    snap.shellSettings?.mode === "remote"
+      ? snap.shellSettings.remoteUrl
+      : snap.stationBaseUrl;
+  const [addr, setAddr] = useState(initialAddr);
+  const [busy, setBusy] = useState(false);
+
+  const handleConnect = async () => {
+    setBusy(true);
+    try {
+      await chatStore.connectStation(addr);
+      chatStore.showToast(t("stationConnect.connected"));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="app-onboarding">
+      <div className="app-onboarding-card">
+        <div className="app-row" style={{ gap: 10 }}>
+          <Logo size={32} />
+          <span className="app-onboarding-brand">{t("brand.name")}</span>
+        </div>
+        <div className="app-field">
+          <h2 style={{ margin: 0, fontSize: 18 }}>
+            {snap.stationOffline ? t("stationConnect.offlineTitle") : t("stationConnect.title")}
+          </h2>
+          <p className="app-muted" style={{ margin: "6px 0 0", fontSize: 13 }}>
+            {snap.stationOffline ? t("stationConnect.offlineDesc") : t("stationConnect.desc")}
+          </p>
+        </div>
+        {snap.stationOffline && snap.stationError && (
+          <div className="app-hint-banner">
+            <span className="rsr-mono">{snap.stationError}</span>
+          </div>
+        )}
+        <div className="app-field">
+          <label className="app-label">{t("stationConnect.addrLabel")}</label>
+          <input
+            className="app-input"
+            value={addr}
+            onChange={(e) => setAddr(e.target.value)}
+            placeholder={t("stationConnect.addrPlaceholder")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !busy) {
+                void handleConnect();
+              }
+            }}
+          />
+          <span className="app-muted" style={{ fontSize: 12 }}>
+            {t("stationConnect.hint")}
+          </span>
+          {!snap.shellSettings?.shell && (
+            <span className="app-muted" style={{ fontSize: 12 }}>
+              {t("stationConnect.corsHint")}
+            </span>
+          )}
+        </div>
+        <div className="app-wizard-actions">
+          {!snap.stationOffline && snap.showStationConnect && (
+            <button
+              type="button"
+              className="rsr-btn app-btn-lg"
+              onClick={() => chatStore.setShowStationConnect(false)}
+            >
+              {t("stationConnect.cancelBtn")}
+            </button>
+          )}
+          {snap.stationOffline && (
+            <button
+              type="button"
+              className="rsr-btn app-btn-lg"
+              disabled={busy}
+              onClick={() => void chatStore.bootstrap()}
+            >
+              {t("stationConnect.retryBtn")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="rsr-btn rsr-btn-accent app-btn-lg"
+            style={{ flex: 1 }}
+            disabled={busy}
+            onClick={() => void handleConnect()}
+          >
+            {t("stationConnect.connectBtn")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LeafLoginView({
+  snap,
+  t,
+}: {
+  snap: ReturnType<typeof chatStore.getSnapshot>;
+  t: ReturnType<typeof createTranslator>;
+}) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const canSwitchStation = !snap.shellSettings?.shell || snap.shellSettings.mode === "remote";
 
   const handleSubmit = async () => {
     setBusy(true);
@@ -130,6 +249,16 @@ function LeafLoginView({ t }: { t: ReturnType<typeof createTranslator> }) {
         <button type="button" className="rsr-btn rsr-btn-accent" disabled={!username.trim() || !password || busy} onClick={() => void handleSubmit()}>
           {t("auth.login")}
         </button>
+        {canSwitchStation && (
+          <button
+            type="button"
+            className="app-link-btn"
+            style={{ alignSelf: "center" }}
+            onClick={() => chatStore.setShowStationConnect(true)}
+          >
+            {t("stationConnect.switchBtn")}
+          </button>
+        )}
       </div>
     </div>
   );

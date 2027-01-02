@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { CustomSelect } from "../components/CustomSelect";
 import {
   IconChevronRight,
@@ -12,15 +13,72 @@ import {
 } from "../components/Icons";
 import type { Translator } from "../i18n";
 import { chatStore, type ChatSnapshot } from "../store/chatStore";
+import { copyTextSafe } from "../utils/clipboard";
 
 interface MePaneProps {
   snap: ChatSnapshot;
   t: Translator;
 }
 
+function splitListInput(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export function MePane({ snap, t }: MePaneProps) {
   const activeLeaf = snap.leaves.find((l) => l.leafPub === snap.activeLeafPub) ?? snap.leaves[0];
   const activeServer = snap.servers.find((s) => s.serverId === snap.activeServerId);
+  const shell = snap.shellSettings;
+  const stationCfg = snap.stationConfig;
+  const canSwitchStation = !shell?.shell || shell.mode === "remote";
+  const [netOpen, setNetOpen] = useState(false);
+  const [originsText, setOriginsText] = useState("");
+  const [mediaHostsText, setMediaHostsText] = useState("");
+  const [trustProxy, setTrustProxy] = useState(false);
+  const [netBusy, setNetBusy] = useState(false);
+
+  useEffect(() => {
+    if (!stationCfg) return;
+    setOriginsText((stationCfg.allowedOrigins ?? []).join("\n"));
+    setMediaHostsText((stationCfg.allowedMediaHosts ?? []).join("\n"));
+    setTrustProxy(Boolean(stationCfg.trustProxy));
+  }, [stationCfg]);
+
+  const handleSaveNetwork = async () => {
+    setNetBusy(true);
+    try {
+      await chatStore.updateStationConfig({
+        allowedOrigins: splitListInput(originsText),
+        trustProxy,
+        allowedMediaHosts: splitListInput(mediaHostsText),
+      });
+      chatStore.showToast(t("clientPane.networkSaved"));
+    } catch (err) {
+      chatStore.showError(err);
+    } finally {
+      setNetBusy(false);
+    }
+  };
+
+  const handleCopyDataDir = async () => {
+    const dir = shell?.dataDir || stationCfg?.dataDir || "";
+    if (!dir) return;
+    const ok = await copyTextSafe(dir);
+    chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed"));
+  };
+
+  const modeLabel = shell?.shell
+    ? shell.mode === "embedded"
+      ? t("station.modeEmbedded")
+      : t("station.modeStandalone")
+    : t("clientPane.modeWeb");
+
+  const stationAddrLabel =
+    shell?.mode === "remote"
+      ? shell.remoteUrl || t("clientPane.sameOrigin")
+      : snap.stationBaseUrl || t("clientPane.sameOrigin");
 
   const handlePresence = async (mode: "online" | "invisible" | "offline") => {
     if (!snap.activeServerId) return;
@@ -150,6 +208,115 @@ export function MePane({ snap, t }: MePaneProps) {
                 </div>
               );
             })}
+          </div>
+        </section>
+
+        <section className="app-settings-group">
+          <div className="app-group-heading">{t("clientPane.title")}</div>
+          <div className="app-list-card">
+            <div className="app-settings-row app-settings-row-static">
+              <span className="app-settings-label">{t("station.modeLabel")}</span>
+              <span className="app-settings-value">
+                {modeLabel}
+                {shell?.portable ? ` · ${t("clientPane.modePortable")}` : ""}
+              </span>
+            </div>
+            {(shell?.dataDir || stationCfg?.dataDir) && (
+              <div className="app-settings-row app-settings-row-static">
+                <span className="app-settings-label">{t("clientPane.dataDir")}</span>
+                <span className="app-settings-value rsr-mono" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {shell?.dataDir || stationCfg?.dataDir}
+                </span>
+                <button type="button" className="rsr-btn app-btn-sm" onClick={() => void handleCopyDataDir()}>
+                  {t("common.copy")}
+                </button>
+              </div>
+            )}
+            {canSwitchStation && (
+              <button
+                type="button"
+                className="app-settings-row"
+                onClick={() => chatStore.setShowStationConnect(true)}
+              >
+                <span className="app-settings-icon"><IconServer size={18} /></span>
+                <span className="app-settings-label">{t("clientPane.stationAddr")}</span>
+                <span className="app-settings-value rsr-mono" style={{ maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {stationAddrLabel}
+                </span>
+                <IconChevronRight size={16} className="app-settings-chevron" />
+              </button>
+            )}
+            {shell?.supportsAutostart && (
+              <div className="app-settings-row app-settings-row-static">
+                <span className="app-settings-label">{t("clientPane.openAtLogin")}</span>
+                <button
+                  type="button"
+                  className={`rsr-btn app-btn-sm ${shell.openAtLogin ? "rsr-btn-accent" : ""}`}
+                  onClick={() => void chatStore.updateShellSettings({ openAtLogin: !shell.openAtLogin }).catch(chatStore.showError)}
+                >
+                  {shell.openAtLogin ? "ON" : "OFF"}
+                </button>
+              </div>
+            )}
+            {shell?.supportsTray && (
+              <div className="app-settings-row app-settings-row-static">
+                <span className="app-settings-label">{t("clientPane.closeToTray")}</span>
+                <button
+                  type="button"
+                  className={`rsr-btn app-btn-sm ${shell.closeToTray ? "rsr-btn-accent" : ""}`}
+                  onClick={() => void chatStore.updateShellSettings({ closeToTray: !shell.closeToTray }).catch(chatStore.showError)}
+                >
+                  {shell.closeToTray ? "ON" : "OFF"}
+                </button>
+              </div>
+            )}
+            {stationCfg && (
+              <button type="button" className="app-settings-row" onClick={() => setNetOpen((v) => !v)}>
+                <span className="app-settings-icon"><IconGlobe size={18} /></span>
+                <span className="app-settings-label">{t("clientPane.networkTitle")}</span>
+                <IconChevronRight size={16} className={`app-settings-chevron ${netOpen ? "app-chevron-down" : ""}`} />
+              </button>
+            )}
+            {stationCfg && netOpen && (
+              <div className="app-settings-row-static" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                <div className="app-field">
+                  <label className="app-label">{t("clientPane.allowedOrigins")}</label>
+                  <textarea
+                    className="app-input rsr-mono"
+                    rows={2}
+                    value={originsText}
+                    onChange={(e) => setOriginsText(e.target.value)}
+                    placeholder="https://app.example.com"
+                  />
+                </div>
+                <div className="app-field">
+                  <label className="app-label">{t("clientPane.allowedMediaHosts")}</label>
+                  <textarea
+                    className="app-input rsr-mono"
+                    rows={2}
+                    value={mediaHostsText}
+                    onChange={(e) => setMediaHostsText(e.target.value)}
+                    placeholder="192.168.0.20"
+                  />
+                </div>
+                <label className="app-row" style={{ gap: 8, fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={trustProxy}
+                    onChange={(e) => setTrustProxy(e.target.checked)}
+                  />
+                  <span>{t("clientPane.trustProxy")}</span>
+                </label>
+                <button
+                  type="button"
+                  className="rsr-btn rsr-btn-accent app-btn-sm"
+                  disabled={netBusy}
+                  onClick={() => void handleSaveNetwork()}
+                >
+                  {t("clientPane.saveNetwork")}
+                </button>
+              </div>
+            )}
           </div>
         </section>
 

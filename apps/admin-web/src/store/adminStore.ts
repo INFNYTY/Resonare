@@ -217,6 +217,9 @@ class AdminStore {
       this.logout();
       throw new Error(data?.error || text || "unauthorized");
     }
+    if (res.status === 429) {
+      throw new Error(data?.error || "too many attempts, try again later");
+    }
     if (!res.ok) {
       throw new Error(data?.error || text || `HTTP ${res.status}`);
     }
@@ -257,8 +260,8 @@ class AdminStore {
   refreshAll = async () => {
     this.emit({ loading: true });
     try {
-      const [status, inv, id, ch, audit] = await Promise.all([
-        this.req<AdminStatus>("/admin/api/status"),
+      const status = await this.req<AdminStatus>("/admin/api/status");
+      const [inv, id, ch, audit] = await Promise.all([
         this.req<{ invites: AdminInvite[] }>("/admin/api/invites"),
         this.req<{ roots: AdminIdentityRoot[] }>("/admin/api/identities"),
         this.req<{ channels: AdminChannel[] }>("/admin/api/channels"),

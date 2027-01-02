@@ -3,6 +3,7 @@ import { useLastValue, usePresence } from "../hooks/usePresence";
 import { IconChat, IconClose, IconShield, IconWhisper } from "./Icons";
 import type { Translator } from "../i18n";
 import { chatStore, type ChannelView, type ChatSnapshot, type MemberView } from "../store/chatStore";
+import { copyTextSafe } from "../utils/clipboard";
 
 interface ProfileSheetProps {
   leafPub: string | null;
@@ -69,8 +70,9 @@ export function ProfileSheet({ leafPub, snap, channel, members, t, onClose }: Pr
   const muted = snap.mutedLeaves.includes(activeLeafPub);
 
   const handleCopyId = () => {
-    void navigator.clipboard?.writeText(activeLeafPub);
-    chatStore.showToast(t("common.copied"));
+    void copyTextSafe(activeLeafPub).then((ok) =>
+      chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+    );
   };
 
   return (

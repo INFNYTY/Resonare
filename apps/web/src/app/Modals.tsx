@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { copyTextSafe } from "../utils/clipboard";
 import { CustomSelect } from "../components/CustomSelect";
 import {
   IconBack,
@@ -247,8 +248,9 @@ function BroadcastModal({ snap, t }: ModalsProps) {
                           type="button"
                           className="rsr-btn app-btn-sm"
                           onClick={() => {
-                            void navigator.clipboard?.writeText(freq);
-                            chatStore.showToast(t("common.copied"));
+                            void copyTextSafe(freq).then((ok) =>
+                              chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                            );
                           }}
                         >
                           {t("common.copy")}
@@ -297,8 +299,9 @@ function BroadcastModal({ snap, t }: ModalsProps) {
                           type="button"
                           className="rsr-btn app-btn-sm"
                           onClick={() => {
-                            void navigator.clipboard?.writeText(freq);
-                            chatStore.showToast(t("common.copied"));
+                            void copyTextSafe(freq).then((ok) =>
+                              chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                            );
                           }}
                         >
                           {t("common.copy")}
@@ -644,8 +647,9 @@ function ChannelModal({ snap, t }: ModalsProps) {
                     type="button"
                     className="rsr-btn app-btn-lg"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(createdToken);
-                      chatStore.showToast(t("common.copied"));
+                      void copyTextSafe(createdToken).then((ok) =>
+                        chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                      );
                     }}
                   >
                     {t("channelModal.copyToken")}
@@ -655,8 +659,9 @@ function ChannelModal({ snap, t }: ModalsProps) {
                       type="button"
                       className="rsr-btn app-btn-lg"
                       onClick={() => {
-                        void navigator.clipboard?.writeText(fullLink);
-                        chatStore.showToast(t("common.copied"));
+                        void copyTextSafe(fullLink).then((ok) =>
+                          chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed")),
+                        );
                       }}
                     >
                       {t("channelModal.copyLink")}
@@ -990,7 +995,7 @@ function IdentityModal({ snap, t }: ModalsProps) {
         <section className="app-inspector-section">
           <div className="app-between">
             <span className="app-inspector-label">{t("identityModal.cardResult")}</span>
-            <button type="button" className="rsr-btn app-btn-sm" onClick={() => { void navigator.clipboard?.writeText(cardOut); chatStore.showToast(t("common.copied")); }}>
+            <button type="button" className="rsr-btn app-btn-sm" onClick={() => { void copyTextSafe(cardOut).then((ok) => chatStore.showToast(ok ? t("common.copied") : t("common.copyFailed"))); }}>
               {t("common.copy")}
             </button>
           </div>
